@@ -39,6 +39,10 @@ slskd_config = SlskdConfig()
 # Minimum beets match confidence (%) to auto-tag and move into the library.
 AUTO_MOVE_CONFIDENCE_THRESHOLD = 80.0
 
+# Set when slskd says a download finished but no files exist on disk; this exact
+# message triggers the automatic ban-and-restart.
+MISSING_FILES_MESSAGE = "Could not locate downloaded files on disk"
+
 # Soulseek bans clients that look like they are flooding the network, so the batch
 # queue only starts one album's search per this many seconds. This is a hard floor:
 # the queue clock is persisted in the DB and stamped by *every* search (manual
@@ -1000,12 +1004,14 @@ class SlskdService:
                             state = str(file_dl.get("state", "")).lower()
                             bytes_transferred = file_dl.get("bytesTransferred", 0)
                             
-                            # Check if state contains completed/succeeded
-                            if "completed" in state or "succeeded" in state:
+                            # slskd reports "Completed, Errored" / "Completed, Rejected" etc.
+                            # for transfers that ended without a file, so failure outcomes
+                            # must be checked before the generic "completed" substring.
+                            if any(s in state for s in ("errored", "timedout", "cancelled", "rejected")):
+                                failed_files += 1
+                            elif "completed" in state or "succeeded" in state:
                                 completed_files += 1
                                 completed_bytes += file_size
-                            elif "errored" in state or "timedout" in state or "cancelled" in state or "rejected" in state:
-                                failed_files += 1
                             else:
                                 # InProgress, Queued, Initializing, Requested, etc.
                                 completed_bytes += bytes_transferred
@@ -1112,9 +1118,9 @@ class SlskdService:
 
         self.ban_username(username)
 
-        # Cancel active transfers from this user in slskd
-        if download.status in ["searching", "downloading"]:
-            self._cancel_slskd_transfers(download, all_for_user=True)
+        # Cancel (and remove) this user's transfers in slskd, including finished ones
+        # that never produced files, so they don't linger in the transfers list.
+        self._cancel_slskd_transfers(download, all_for_user=True)
 
         self._cleanup_download_files(download)
 
@@ -1129,6 +1135,8 @@ class SlskdService:
         download.local_folder_path = None
         download.started_at = None
         download.completed_at = None
+        download.beets_candidates = None
+        download.beets_applied_match = None
         self.db.commit()
 
         return self.search_and_download_album(download_id)
@@ -1309,6 +1317,28 @@ class SlskdService:
         finally:
             end_match(download.id)
         self.db.refresh(download)
+
+        # slskd reported the transfer as done but nothing is on disk (the peer never
+        # really delivered): ban that peer and look for another source. Done after
+        # end_match so the restarted download can be matched later. Each ban removes a
+        # candidate, so this ends when no sources are left.
+        if (
+            download.status == "pending_review"
+            and download.error_message == MISSING_FILES_MESSAGE
+            and download.slskd_username
+        ):
+            print(
+                f"slskd: Files for download {download.id} missing on disk; "
+                f"banning {download.slskd_username} and restarting"
+            )
+            try:
+                restarted = self.ban_user_and_restart(download.id)
+                if restarted is not None:
+                    return restarted
+            except Exception as e:
+                print(f"slskd: Auto ban-and-restart failed for download {download.id}: {e}")
+                self.db.rollback()
+                self.db.refresh(download)
         return download
 
     def move_completed_download(self, download_id: int, auto_apply: bool = True) -> bool:
@@ -1342,7 +1372,7 @@ class SlskdService:
             if not download_folder:
                 print(f"slskd: Could not find download folder for {download.artist_name} - {download.album_title}")
                 download.status = "pending_review"
-                download.error_message = "Could not locate downloaded files on disk"
+                download.error_message = MISSING_FILES_MESSAGE
                 download.beets_candidates = json.dumps([])
                 self.db.commit()
                 return False
