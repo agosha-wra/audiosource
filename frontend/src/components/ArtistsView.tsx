@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { Artist, UpcomingStatus } from '../types';
-import { deleteArtist, fetchMissingAlbums, getUpcomingStatus } from '../api';
+import { deleteArtist, fetchMissingAlbums, getUpcomingStatus, previewArtistCleanup, cleanupArtists } from '../api';
 
 interface ArtistsViewProps {
   onArtistClick: (artistId: number) => void;
@@ -160,6 +160,36 @@ export default function ArtistsView({
     return (artist.owned_album_count || 0) === 0;
   };
 
+  const [cleaningUp, setCleaningUp] = useState(false);
+
+  // Remove artists with no owned or wishlisted album (also done nightly after the scan)
+  const handleCleanup = async () => {
+    if (cleaningUp) return;
+    setCleaningUp(true);
+    try {
+      const preview = await previewArtistCleanup();
+      if (preview.count === 0) {
+        window.alert('Nothing to clean up: every artist has an owned or wishlisted album.');
+        return;
+      }
+      const shown = preview.names.slice(0, 15).join('\n');
+      const more = preview.count > 15 ? `\n…and ${preview.count - 15} more` : '';
+      if (!window.confirm(`Remove ${preview.count} artist${preview.count > 1 ? 's' : ''} with no owned or wishlisted album?\n\n${shown}${more}`)) {
+        return;
+      }
+      const result = await cleanupArtists();
+      await loadArtists();
+      window.alert(`Removed ${result.removed} artist${result.removed === 1 ? '' : 's'}.`);
+    } catch (error) {
+      console.error('Error cleaning up artists:', error);
+      window.alert(String(error).includes('409')
+        ? 'A library scan is running. Try again when it has finished.'
+        : 'Cleanup failed, see the console for details.');
+    } finally {
+      setCleaningUp(false);
+    }
+  };
+
   // Handle fetch missing albums
   const handleFetchMissing = async () => {
     try {
@@ -233,6 +263,21 @@ export default function ArtistsView({
                 <span>Fetch Missing</span>
               </>
             )}
+          </button>
+          <button
+            className="fetch-missing-btn"
+            onClick={handleCleanup}
+            disabled={cleaningUp}
+            title="Remove artists with no owned or wishlisted album (also runs nightly after the library scan)"
+          >
+            {cleaningUp ? (
+              <div className="btn-spinner-small" />
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>
+              </svg>
+            )}
+            <span>Clean Up</span>
           </button>
           <select 
             className="sort-select" 

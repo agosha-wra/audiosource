@@ -124,7 +124,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.15",
+    version="2.0.16",
 )
 
 # CORS middleware for frontend
@@ -142,15 +142,71 @@ _scan_lock = threading.Lock()
 _scheduler_running = False
 
 
-def run_scan_in_background(force_rescan: bool):
-    """Run the library scan in a background thread."""
+def run_scan_in_background(force_rescan: bool, cleanup_artists: bool = False):
+    """Run the library scan in a background thread.
+
+    cleanup_artists (nightly run): afterwards remove artists left with no owned
+    or wishlisted album. Skipped if the scan didn't complete, since ownership may
+    then be only partly updated.
+    """
     db = SessionLocal()
     try:
         with _scan_lock:
             scanner = ScannerService(db)
-            scanner.scan_library(force_rescan)
+            status = scanner.scan_library(force_rescan)
+            if cleanup_artists and status.status == "completed":
+                try:
+                    removed = cleanup_orphan_artists(db)
+                    print(f"Nightly artist cleanup removed {len(removed)} artist(s)")
+                except Exception as e:
+                    db.rollback()
+                    print(f"Nightly artist cleanup failed: {e}")
     finally:
         db.close()
+
+
+def _delete_artist_records(db: Session, artist: Artist) -> None:
+    """Delete an artist with its (non-owned) albums, their tracks and downloads, and
+    unlink vinyl releases / concerts. Caller checks ownership and commits."""
+    from app.models import VinylRelease, Concert, Track
+
+    db.query(VinylRelease).filter(VinylRelease.matched_artist_id == artist.id).update(
+        {"matched_artist_id": None}, synchronize_session=False
+    )
+    db.query(Concert).filter(Concert.artist_id == artist.id).update(
+        {"artist_id": None}, synchronize_session=False
+    )
+    album_ids = [a.id for a in db.query(Album.id).filter(Album.artist_id == artist.id).all()]
+    if album_ids:
+        db.query(Download).filter(Download.album_id.in_(album_ids)).delete(synchronize_session=False)
+        db.query(Track).filter(Track.album_id.in_(album_ids)).delete(synchronize_session=False)
+        db.query(Album).filter(Album.id.in_(album_ids)).delete(synchronize_session=False)
+    db.delete(artist)
+
+
+def find_orphan_artists(db: Session) -> List[Artist]:
+    """Artists with no owned and no wishlisted album. Artists with any download
+    record are kept so download history isn't wiped behind the user's back."""
+    from sqlalchemy import exists, and_, or_
+    keep_album = exists().where(and_(
+        Album.artist_id == Artist.id,
+        or_(Album.is_owned == True, Album.is_wishlisted == True),
+    ))
+    has_download = exists().where(and_(
+        Album.artist_id == Artist.id,
+        Download.album_id == Album.id,
+    ))
+    return db.query(Artist).filter(~keep_album, ~has_download).order_by(Artist.name).all()
+
+
+def cleanup_orphan_artists(db: Session) -> List[str]:
+    """Delete every orphan artist (see find_orphan_artists). Returns their names."""
+    artists = find_orphan_artists(db)
+    names = [a.name for a in artists]
+    for artist in artists:
+        _delete_artist_records(db, artist)
+    db.commit()
+    return names
 
 
 # Forward declare vinyl scrape function (defined later, used in scheduler)
@@ -254,7 +310,7 @@ async def scheduled_scan_loop():
                             print(f"Starting nightly library scan at {now}")
                             thread = threading.Thread(
                                 target=run_scan_in_background,
-                                args=(False,)
+                                args=(False, True)
                             )
                             thread.start()
 
@@ -427,7 +483,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.15"}
+    return {"message": "AudioSource API", "version": "2.0.16"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -779,14 +835,34 @@ def refresh_artist_images(db: Session = Depends(get_db)):
     return {"message": f"Updated {updated} artist images", "total_checked": len(artists)}
 
 
+@app.get("/api/artists/cleanup")
+def preview_artist_cleanup(db: Session = Depends(get_db)):
+    """Artists that the cleanup would remove (no owned or wishlisted album)."""
+    artists = find_orphan_artists(db)
+    return {"count": len(artists), "names": [a.name for a in artists]}
+
+
+@app.post("/api/artists/cleanup")
+def run_artist_cleanup():
+    """Remove artists with no owned or wishlisted album. Also runs nightly after
+    the library scan. Refused while a scan runs (it may be adding albums)."""
+    if not _scan_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A library scan is running; try again when it's done")
+    db = SessionLocal()
+    try:
+        names = cleanup_orphan_artists(db)
+    finally:
+        db.close()
+        _scan_lock.release()
+    return {"removed": len(names), "names": names}
+
+
 @app.delete("/api/artists/{artist_id}")
 def delete_artist(artist_id: int, db: Session = Depends(get_db)):
     """
     Delete an artist and all their non-owned albums.
     Cannot delete artists that have owned albums.
     """
-    from app.models import VinylRelease, Concert
-    
     artist = db.query(Artist).filter(Artist.id == artist_id).first()
     if not artist:
         raise HTTPException(status_code=404, detail="Artist not found")
@@ -803,26 +879,7 @@ def delete_artist(artist_id: int, db: Session = Depends(get_db)):
             detail=f"Cannot delete artist with {owned_count} owned album(s)"
         )
 
-    # Unlink vinyl releases from this artist (set matched_artist_id to NULL)
-    db.query(VinylRelease).filter(VinylRelease.matched_artist_id == artist_id).update(
-        {"matched_artist_id": None}
-    )
-    
-    # Unlink concerts from this artist (set artist_id to NULL)
-    db.query(Concert).filter(Concert.artist_id == artist_id).update(
-        {"artist_id": None}
-    )
-    
-    # Delete downloads associated with albums being deleted
-    album_ids = [a.id for a in db.query(Album).filter(Album.artist_id == artist_id).all()]
-    if album_ids:
-        db.query(Download).filter(Download.album_id.in_(album_ids)).delete(synchronize_session=False)
-
-    # Delete all non-owned albums for this artist
-    db.query(Album).filter(Album.artist_id == artist_id).delete()
-
-    # Delete the artist
-    db.delete(artist)
+    _delete_artist_records(db, artist)
     db.commit()
 
     return {"message": "Artist deleted"}
