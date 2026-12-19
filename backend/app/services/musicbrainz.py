@@ -26,16 +26,37 @@ class MusicBrainzService:
     # Several background jobs (scanner, enrichment, imports) share this limiter from
     # different threads; without the lock two of them could pass the check together and
     # send requests back to back.
-    _rate_lock = threading.Lock()
+    # Interactive requests (the wishlist search) get the next free slot: while one is
+    # waiting, background jobs hold back so a search never queues behind a crawl.
+    _rate_cond = threading.Condition()
+    _priority_waiting = 0
 
     @classmethod
-    def _rate_limit(cls):
-        """Ensure we don't exceed rate limits."""
-        with cls._rate_lock:
-            elapsed = time.time() - cls._last_request_time
-            if elapsed < cls._min_request_interval:
-                time.sleep(cls._min_request_interval - elapsed)
-            cls._last_request_time = time.time()
+    def _rate_limit(cls, priority: bool = False):
+        """Wait for a request slot (one per _min_request_interval, app-wide).
+
+        priority=True is for requests a user is waiting on: they take the next slot
+        ahead of any background job.
+        """
+        with cls._rate_cond:
+            if priority:
+                cls._priority_waiting += 1
+            try:
+                while True:
+                    if not priority and cls._priority_waiting > 0:
+                        cls._rate_cond.wait()
+                        continue
+                    wait = cls._last_request_time + cls._min_request_interval - time.time()
+                    if wait <= 0:
+                        break
+                    # Releases the lock while sleeping, so a priority request can
+                    # register itself and overtake us.
+                    cls._rate_cond.wait(wait)
+                cls._last_request_time = time.time()
+            finally:
+                if priority:
+                    cls._priority_waiting -= 1
+                cls._rate_cond.notify_all()
 
     @classmethod
     def search_release(
@@ -98,7 +119,7 @@ class MusicBrainzService:
             return []
         lucene_query = " AND ".join(parts)
 
-        cls._rate_limit()
+        cls._rate_limit(priority=True)
 
         try:
             result = musicbrainzngs.search_release_groups(
