@@ -124,7 +124,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.16",
+    version="2.0.17",
 )
 
 # CORS middleware for frontend
@@ -483,7 +483,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.16"}
+    return {"message": "AudioSource API", "version": "2.0.17"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -745,6 +745,30 @@ def list_artists(
     return result
 
 
+# Must stay above /api/artists/{artist_id}: routes match in declaration order and
+# "cleanup" would otherwise be parsed as an artist id (422).
+@app.get("/api/artists/cleanup")
+def preview_artist_cleanup(db: Session = Depends(get_db)):
+    """Artists that the cleanup would remove (no owned or wishlisted album)."""
+    artists = find_orphan_artists(db)
+    return {"count": len(artists), "names": [a.name for a in artists]}
+
+
+@app.post("/api/artists/cleanup")
+def run_artist_cleanup():
+    """Remove artists with no owned or wishlisted album. Also runs nightly after
+    the library scan. Refused while a scan runs (it may be adding albums)."""
+    if not _scan_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A library scan is running; try again when it's done")
+    db = SessionLocal()
+    try:
+        names = cleanup_orphan_artists(db)
+    finally:
+        db.close()
+        _scan_lock.release()
+    return {"removed": len(names), "names": names}
+
+
 @app.get("/api/artists/{artist_id}", response_model=ArtistDetailResponse)
 def get_artist(artist_id: int, db: Session = Depends(get_db)):
     """Get a specific artist with album counts."""
@@ -833,28 +857,6 @@ def refresh_artist_images(db: Session = Depends(get_db)):
             print(f"Error getting image for {artist.name}: {e}")
     
     return {"message": f"Updated {updated} artist images", "total_checked": len(artists)}
-
-
-@app.get("/api/artists/cleanup")
-def preview_artist_cleanup(db: Session = Depends(get_db)):
-    """Artists that the cleanup would remove (no owned or wishlisted album)."""
-    artists = find_orphan_artists(db)
-    return {"count": len(artists), "names": [a.name for a in artists]}
-
-
-@app.post("/api/artists/cleanup")
-def run_artist_cleanup():
-    """Remove artists with no owned or wishlisted album. Also runs nightly after
-    the library scan. Refused while a scan runs (it may be adding albums)."""
-    if not _scan_lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="A library scan is running; try again when it's done")
-    db = SessionLocal()
-    try:
-        names = cleanup_orphan_artists(db)
-    finally:
-        db.close()
-        _scan_lock.release()
-    return {"removed": len(names), "names": names}
 
 
 @app.delete("/api/artists/{artist_id}")
