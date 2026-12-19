@@ -181,6 +181,9 @@ class Download(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
+    # True once the individually failed files of the current source were re-queued
+    # (done at most once per source, reset when a new source is picked).
+    failed_files_retried = Column(Boolean, default=False, nullable=False, server_default="false")
     # When the download left the queue / was (re)started. The stuck-download timeout is
     # measured from here (falling back to created_at) so a long-queued album isn't
     # timed out the moment it is released.

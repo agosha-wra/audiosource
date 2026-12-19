@@ -418,6 +418,7 @@ class SlskdService:
             # FLAC folders found in the same searches: only used if nothing lossy turns up.
             flac_candidates = []
             
+            total_responses = 0
             for query in search_queries:
                 if self._is_cancelled(download_id):
                     return self._cancelled_result(download)
@@ -434,52 +435,39 @@ class SlskdService:
 
                 if self._is_cancelled(download_id):
                     return self._cancelled_result(download)
-                
-                for response in responses:
-                    username = response.get("username", "")
-                    files = response.get("files", [])
-                    
-                    # Find matching audio files grouped by folder
-                    folders = self._find_matching_files_by_folder(
-                        files, artist_name, album_title
-                    )
-                    
-                    # Score each folder separately and add as individual candidates
-                    for folder_path, folder_files in folders.items():
-                        if folder_files:
-                            score = self._calculate_score(
-                                folder_files, artist_name, album_title, expected_tracks
-                            )
-                            
-                            if score > 0:
-                                all_candidates.append({
-                                    "username": username,
-                                    "folder": folder_path,
-                                    "files": folder_files,
-                                    "score": score,
-                                    "track_count": len(folder_files)
-                                })
 
-                    flac_folders = self._find_matching_files_by_folder(
-                        files, artist_name, album_title, self._LOSSLESS_EXTENSIONS
-                    )
-                    for folder_path, folder_files in flac_folders.items():
-                        if folder_files:
-                            score = self._calculate_score(
-                                folder_files, artist_name, album_title, expected_tracks
-                            )
-                            if score > 0:
-                                flac_candidates.append({
-                                    "username": username,
-                                    "folder": folder_path,
-                                    "files": folder_files,
-                                    "score": score,
-                                    "track_count": len(folder_files)
-                                })
+                total_responses += len(responses)
+                self._collect_candidates(
+                    responses, artist_name, album_title, expected_tracks,
+                    all_candidates, flac_candidates,
+                )
                 
                 # If we have good (lossy) candidates, stop searching
                 if len(all_candidates) >= 5:
                     break
+
+            # Soulseek hides results for some (famous) artists, so a search that
+            # includes the artist name can come back completely empty. Retry with the
+            # album title only and rely on the folder name to pick the right album.
+            # (Pointless for self-titled albums: the title *is* the artist name.)
+            if total_responses == 0 and not is_self_titled:
+                fallback_query = f'{album_title}{year_suffix}'
+                print(f"slskd: No results for '{artist_name} - {album_title}', retrying without the artist name")
+                self.mark_search_started()
+                search_id = self.client.search(fallback_query)
+                if search_id:
+                    responses = self.client.wait_for_search(
+                        search_id,
+                        timeout=45,
+                        should_cancel=lambda: self._is_cancelled(download_id),
+                    )
+                    if self._is_cancelled(download_id):
+                        return self._cancelled_result(download)
+                    self._collect_candidates(
+                        responses, artist_name, album_title, expected_tracks,
+                        all_candidates, flac_candidates,
+                        require_album_in_folder=True,
+                    )
             
             if self._is_cancelled(download_id):
                 return self._cancelled_result(download)
@@ -545,6 +533,7 @@ class SlskdService:
                     download.slskd_username = best["username"]
                     download.slskd_remote_folder = best.get("folder") or None
                     download.local_folder_path = None
+                    download.failed_files_retried = False
                     download.total_files = len(best["files"])
                     download.total_bytes = sum(f.get("size", 0) for f in best["files"])
                     download.started_at = datetime.utcnow()
@@ -564,6 +553,85 @@ class SlskdService:
             download.error_message = str(e)
             self.db.commit()
             return download
+
+    @staticmethod
+    def _normalize_text(text: str) -> str:
+        """Lowercase and collapse punctuation so 'AC/DC - Back_In Black' compares sanely."""
+        return " ".join(re.sub(r"[^\w]+|_", " ", text.lower()).split())
+
+    def _album_in_folder_name(self, folder_path: str, album_title: str) -> bool:
+        """True if the album title appears in the folder's own name (or its parent's)."""
+        parts = [p for p in re.split(r"[/\\]+", folder_path) if p]
+        folder_text = f" {self._normalize_text(' / '.join(parts[-2:]))} "
+        return any(
+            f" {self._normalize_text(v)} " in folder_text
+            for v in self._album_title_path_variants(album_title)
+            if self._normalize_text(v)
+        )
+
+    def _collect_candidates(
+        self,
+        responses: List[Dict[str, Any]],
+        artist_name: str,
+        album_title: str,
+        expected_tracks: int,
+        lossy_out: List[Dict[str, Any]],
+        lossless_out: List[Dict[str, Any]],
+        require_album_in_folder: bool = False,
+    ) -> None:
+        """
+        Turn search responses into scored candidate folders (appended to the output lists).
+
+        With require_album_in_folder (artist-less fallback search) only folders whose name
+        contains the album title are kept, and folders that also have the artist in their
+        path win over ones that don't (when any exist) so we don't grab another artist's
+        album with the same title.
+        """
+        new_lossy: List[Dict[str, Any]] = []
+        new_lossless: List[Dict[str, Any]] = []
+
+        for response in responses:
+            username = response.get("username", "")
+            files = response.get("files", [])
+
+            for extensions, out in ((None, new_lossy), (self._LOSSLESS_EXTENSIONS, new_lossless)):
+                folders = self._find_matching_files_by_folder(
+                    files, artist_name, album_title, extensions
+                )
+                for folder_path, folder_files in folders.items():
+                    if not folder_files:
+                        continue
+                    if require_album_in_folder and not self._album_in_folder_name(folder_path, album_title):
+                        continue
+                    score = self._calculate_score(
+                        folder_files, artist_name, album_title, expected_tracks
+                    )
+                    if score > 0:
+                        out.append({
+                            "username": username,
+                            "folder": folder_path,
+                            "files": folder_files,
+                            "score": score,
+                            "track_count": len(folder_files),
+                        })
+
+        if require_album_in_folder:
+            artist_norm = self._normalize_text(artist_name)
+
+            def has_artist(candidate: Dict[str, Any]) -> bool:
+                return bool(artist_norm) and artist_norm in self._normalize_text(candidate["folder"])
+
+            for group in (new_lossy, new_lossless):
+                with_artist = [c for c in group if has_artist(c)]
+                if with_artist:
+                    group[:] = with_artist
+            print(
+                f"slskd: Fallback search kept {len(new_lossy)} lossy and "
+                f"{len(new_lossless)} lossless folder(s) matching the album folder name"
+            )
+
+        lossy_out.extend(new_lossy)
+        lossless_out.extend(new_lossless)
 
     def _is_cancelled(self, download_id: int) -> bool:
         """Check the DB for a cancel request made by another session/request."""
@@ -982,6 +1050,8 @@ class SlskdService:
                     total_bytes = 0
                     completed_bytes = 0
                     
+                    failed_transfers: List[Dict[str, Any]] = []
+
                     for directory in matching_directories:
                         dir_name = self._directory_name(directory)
                         if dir_name and download.slskd_username:
@@ -1009,6 +1079,7 @@ class SlskdService:
                             # must be checked before the generic "completed" substring.
                             if any(s in state for s in ("errored", "timedout", "cancelled", "rejected")):
                                 failed_files += 1
+                                failed_transfers.append(file_dl)
                             elif "completed" in state or "succeeded" in state:
                                 completed_files += 1
                                 completed_bytes += file_size
@@ -1036,6 +1107,26 @@ class SlskdService:
                         if completed_files + failed_files >= total_files:
                             # Calculate success rate
                             success_rate = completed_files / total_files if total_files > 0 else 0
+
+                            # A few files failed while most of the album arrived: give
+                            # those files one more try and wait for the outcome before
+                            # judging the download. A user-cancelled download never
+                            # gets here (checked above).
+                            if (
+                                failed_files > 0
+                                and success_rate >= 0.5
+                                and not download.failed_files_retried
+                            ):
+                                download.failed_files_retried = True
+                                if self._retry_failed_transfers(download, failed_transfers):
+                                    # Back to waiting: the next progress poll reports
+                                    # on the re-queued files.
+                                    download.error_message = None
+                                    download.completed_at = None
+                                    self.db.commit()
+                                    return download
+                                # Could not re-queue; judge with what we have.
+                                self.db.commit()
                             
                             if completed_files == 0:
                                 # All files failed - cleanup downloaded files
@@ -1075,6 +1166,32 @@ class SlskdService:
             print(f"slskd: Error updating download progress: {e}")
             return download
     
+    def _retry_failed_transfers(self, download: Download, failed_transfers: List[Dict[str, Any]]) -> bool:
+        """
+        Re-queue individually failed files from the same source, once.
+        The failed transfer records are removed first so slskd accepts the files again.
+        Returns True if the files were queued.
+        """
+        username = download.slskd_username
+        files = [
+            {"filename": t.get("filename"), "size": t.get("size", 0)}
+            for t in failed_transfers
+            if t.get("filename")
+        ]
+        if not username or not files:
+            return False
+
+        print(f"slskd: Download {download.id}: retrying {len(files)} failed file(s) from {username}")
+        for transfer in failed_transfers:
+            transfer_id = transfer.get("id")
+            if transfer_id:
+                self.client.cancel_transfer(username, transfer_id)
+
+        if not self.client.download_files(username, files):
+            print(f"slskd: Download {download.id}: could not re-queue failed files")
+            return False
+        return True
+
     def retry_download(self, download_id: int) -> Optional[Download]:
         """Retry a failed download."""
         download = self.db.query(Download).filter(Download.id == download_id).first()

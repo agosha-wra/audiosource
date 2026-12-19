@@ -99,6 +99,13 @@ def run_migrations():
             print(f"Migration check failed (may be normal on first run): {e}")
 
         for col in ("slskd_remote_folder", "local_folder_path"):
+        # failed_files_retried: failed files of the current source were re-queued once
+        try:
+            conn.execute(text("ALTER TABLE downloads ADD COLUMN IF NOT EXISTS failed_files_retried BOOLEAN NOT NULL DEFAULT FALSE"))
+            conn.commit()
+        except Exception as e:
+            print(f"Migration check failed (may be normal on first run): {e}")
+
             try:
                 result = conn.execute(text(
                     "SELECT column_name FROM information_schema.columns "
@@ -116,7 +123,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.12",
+    version="2.0.13",
 )
 
 # CORS middleware for frontend
@@ -417,7 +424,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.12"}
+    return {"message": "AudioSource API", "version": "2.0.13"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
