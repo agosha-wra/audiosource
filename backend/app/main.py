@@ -124,7 +124,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.17",
+    version="2.0.18",
 )
 
 # CORS middleware for frontend
@@ -483,7 +483,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.17"}
+    return {"message": "AudioSource API", "version": "2.0.18"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -1121,30 +1121,39 @@ def remove_from_wishlist(album_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Album not found")
     
     artist_id = album.artist_id
-    
+
     # If album is not owned, delete it entirely
     if not album.is_owned:
+        # Downloads reference the album (FK), so deleting it used to fail with a 500
+        # for any album that had a download. Stop the ones still in flight, then keep
+        # the history rows (they carry artist/title for display) but unlink them.
+        downloads = db.query(Download).filter(Download.album_id == album.id).all()
+        in_flight = [d for d in downloads if d.status in SlskdService.CANCELLABLE_STATUSES]
+        if in_flight:
+            service = SlskdService(db)
+            for download in in_flight:
+                try:
+                    service.cancel_download(download.id)
+                except Exception as e:
+                    print(f"Wishlist removal: could not cancel download {download.id}: {e}")
+                    download.status = "cancelled"
+                    download.error_message = "Cancelled: album removed from wishlist"
+        db.query(Download).filter(Download.album_id == album.id).update(
+            {"album_id": None}, synchronize_session=False
+        )
         db.delete(album)
     else:
         album.is_wishlisted = False
-    
+
     db.commit()
-    
-    # Clean up orphaned artist (no owned or wishlisted albums)
+
+    # Clean up orphaned artist (no albums left at all)
     if artist_id:
         remaining_albums = db.query(Album).filter(Album.artist_id == artist_id).count()
         if remaining_albums == 0:
             artist = db.query(Artist).filter(Artist.id == artist_id).first()
             if artist:
-                # Unlink vinyl releases and concerts from this artist first
-                from app.models import VinylRelease, Concert
-                db.query(VinylRelease).filter(VinylRelease.matched_artist_id == artist_id).update(
-                    {"matched_artist_id": None}
-                )
-                db.query(Concert).filter(Concert.artist_id == artist_id).update(
-                    {"artist_id": None}
-                )
-                db.delete(artist)
+                _delete_artist_records(db, artist)
                 db.commit()
 
     return {"message": "Removed from wishlist"}
