@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { View, Stats, ScanStatus, UpcomingStatus, Artist } from './types';
-import { getStats, getScanStatus, startScan, cancelScan, checkUpcomingReleases, cancelUpcomingCheck, getUpcomingStatus, getArtists } from './api';
+import type { View, Stats, ScanStatus, UpcomingStatus, Artist, ReleaseCheckReport } from './types';
+import ReleaseReportModal from './components/ReleaseReportModal';
+import { getStats, getScanStatus, startScan, cancelScan, checkUpcomingReleases, cancelUpcomingCheck, getUpcomingStatus, getArtists, getReleaseReports, markReleaseReportSeen } from './api';
 import Sidebar from './components/Sidebar';
 import AlbumsView from './components/AlbumsView';
 import ArtistsView from './components/ArtistsView';
@@ -113,6 +114,8 @@ function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [isCheckingUpcoming, setIsCheckingUpcoming] = useState(false);
   const [wishlistKey, setWishlistKey] = useState(0);
+  const [releaseReports, setReleaseReports] = useState<ReleaseCheckReport[]>([]);
+  const [showReportModal, setShowReportModal] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   
   // Artists state - persisted across navigation
@@ -196,6 +199,38 @@ function App() {
 
     return () => clearInterval(interval);
   }, [isScanning, checkScanStatus, refreshStats]);
+
+  const loadReleaseReports = useCallback(async () => {
+    try {
+      setReleaseReports(await getReleaseReports());
+    } catch (error) {
+      console.error('Error fetching release reports:', error);
+    }
+  }, []);
+
+  // Reload reports on start, when a check finishes, and when the tab regains
+  // focus (a tab left open overnight picks up the morning report).
+  useEffect(() => {
+    if (!isCheckingUpcoming) loadReleaseReports();
+  }, [isCheckingUpcoming, loadReleaseReports]);
+
+  useEffect(() => {
+    const onFocus = () => loadReleaseReports();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadReleaseReports]);
+
+  const handleOpenReport = async () => {
+    setShowReportModal(true);
+    const unseen = releaseReports.filter(r => !r.seen && r.status !== 'running');
+    if (unseen.length === 0) return;
+    try {
+      await Promise.all(unseen.map(r => markReleaseReportSeen(r.id)));
+      setReleaseReports(prev => prev.map(r => unseen.some(u => u.id === r.id) ? { ...r, seen: true } : r));
+    } catch (error) {
+      console.error('Error marking reports as seen:', error);
+    }
+  };
 
   useEffect(() => {
     if (!isCheckingUpcoming) return;
@@ -394,6 +429,8 @@ function App() {
         onCheckUpcoming={handleCheckUpcoming}
         onCancelScan={handleCancelScan}
         onCancelUpcoming={handleCancelUpcoming}
+        latestReport={releaseReports[0] ?? null}
+        onOpenReport={handleOpenReport}
         isOpen={sidebarOpen}
       />
       
@@ -418,6 +455,7 @@ function App() {
             savedScrollPos={artistsScrollPos}
             shouldRestoreScroll={shouldRestoreScroll}
             onScrollRestored={() => setShouldRestoreScroll(false)}
+            onFetchFinished={loadReleaseReports}
           />
         )}
         
@@ -468,6 +506,13 @@ function App() {
           albumId={selectedAlbumId} 
           onClose={handleCloseModal} 
           onDeleted={handleAlbumDeleted}
+        />
+      )}
+
+      {showReportModal && (
+        <ReleaseReportModal
+          reports={releaseReports}
+          onClose={() => setShowReportModal(false)}
         />
       )}
 

@@ -12,6 +12,9 @@ class UpcomingReleasesService:
 
     def __init__(self, db: Session):
         self.db = db
+        # Filled during a run so the caller can build a report.
+        self.added: List[dict] = []
+        self.failures: List[dict] = []
 
     def get_or_create_status(self) -> UpcomingReleasesStatus:
         """Get or create the upcoming releases status record."""
@@ -22,6 +25,12 @@ class UpcomingReleasesService:
             self.db.commit()
             self.db.refresh(status)
         return status
+
+    def _record_added(self, artist: Artist, title: str, release_date) -> None:
+        self.added.append({"artist": artist.name, "title": title, "release_date": release_date})
+
+    def _record_failure(self, artist: Artist, error: Exception) -> None:
+        self.failures.append({"artist": artist.name, "error": str(error)[:300]})
 
     def get_artists_with_owned_albums(self) -> List[Artist]:
         """Get all artists that have at least one owned album."""
@@ -94,7 +103,7 @@ class UpcomingReleasesService:
                             self.db.commit()
                     
                     # Get upcoming releases
-                    upcoming = MusicBrainzService.get_upcoming_releases(artist.musicbrainz_id)
+                    upcoming = MusicBrainzService.get_upcoming_releases(artist.musicbrainz_id, raise_errors=True)
                     
                     for release in upcoming:
                         mbid = release.get("musicbrainz_id")
@@ -112,6 +121,7 @@ class UpcomingReleasesService:
                                 existing.is_wishlisted = True
                                 self.db.commit()
                                 total_found += 1
+                                self._record_added(artist, existing.title, existing.release_date)
                         else:
                             # Create new album and add to wishlist
                             new_album = Album(
@@ -128,10 +138,12 @@ class UpcomingReleasesService:
                             self.db.add(new_album)
                             self.db.commit()
                             total_found += 1
+                            self._record_added(artist, new_album.title, new_album.release_date)
                             print(f"Added upcoming release: {release.get('title')} by {artist.name} ({release.get('release_date')})")
                 
                 except Exception as e:
                     print(f"Error checking releases for {artist.name}: {e}")
+                    self._record_failure(artist, e)
                     continue
             
             status.releases_found = total_found
@@ -269,7 +281,7 @@ class UpcomingReleasesService:
                             self.db.commit()
                     
                     # Get ALL releases for this artist (albums and EPs)
-                    releases = MusicBrainzService.get_artist_releases(artist.musicbrainz_id)
+                    releases = MusicBrainzService.get_artist_releases(artist.musicbrainz_id, raise_errors=True)
                     
                     for release in releases:
                         mbid = release.get("musicbrainz_id")
@@ -326,10 +338,12 @@ class UpcomingReleasesService:
                         self.db.add(new_album)
                         self.db.commit()
                         total_added += 1
+                        self._record_added(artist, release_title, new_album.release_date)
                         logger.info(f"[FETCH] Added: {release_title} by {artist.name}")
                 
                 except Exception as e:
                     logger.error(f"[FETCH] Error fetching albums for {artist.name}: {e}")
+                    self._record_failure(artist, e)
                     continue
             
             status.releases_found = total_added

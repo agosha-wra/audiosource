@@ -1,4 +1,5 @@
 import musicbrainzngs
+import re
 import threading
 import time
 import requests
@@ -74,17 +75,34 @@ class MusicBrainzService:
     def search_releases_multi(
         cls,
         query: str,
-        limit: int = 20
+        limit: int = 20,
+        artist: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Search for releases in MusicBrainz and return multiple results.
+        Search for release groups in MusicBrainz and return multiple results.
         Used for the search feature.
+
+        A bare query only matches the release-group title, so "radiohead ok
+        computer" searches titles for all four words. When an artist is given it
+        is matched against the artist credit and both parts must match.
         """
+        def escape(text: str) -> str:
+            return re.sub(r'([+\-&|!(){}\[\]^"~*?:\\/])', r"\\\1", text.strip())
+
+        parts = []
+        if query and query.strip():
+            parts.append(f"({escape(query)})" if artist else query.strip())
+        if artist and artist.strip():
+            parts.append(f"artist:({escape(artist)})")
+        if not parts:
+            return []
+        lucene_query = " AND ".join(parts)
+
         cls._rate_limit()
 
         try:
             result = musicbrainzngs.search_release_groups(
-                query=query,
+                query=lucene_query,
                 limit=limit
             )
 
@@ -235,10 +253,14 @@ class MusicBrainzService:
     def get_artist_releases(
         cls,
         artist_musicbrainz_id: str,
-        release_types: List[str] = None
+        release_types: List[str] = None,
+        raise_errors: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Get all release groups (albums) by an artist from MusicBrainz.
+
+        With raise_errors=True a MusicBrainz failure is raised instead of being
+        swallowed, so callers can report it rather than treat it as "no releases".
         
         Args:
             artist_musicbrainz_id: The MusicBrainz ID of the artist
@@ -284,6 +306,8 @@ class MusicBrainzService:
                     
             except Exception as e:
                 print(f"MusicBrainz get artist releases error: {e}")
+                if raise_errors:
+                    raise
                 break
         
         return all_releases
@@ -433,7 +457,8 @@ class MusicBrainzService:
     def get_upcoming_releases(
         cls,
         artist_musicbrainz_id: str,
-        release_types: List[str] = None
+        release_types: List[str] = None,
+        raise_errors: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Get upcoming (future) releases for an artist.
@@ -452,7 +477,7 @@ class MusicBrainzService:
         upcoming = []
         
         # Get all releases and filter for future ones
-        all_releases = cls.get_artist_releases(artist_musicbrainz_id, release_types)
+        all_releases = cls.get_artist_releases(artist_musicbrainz_id, release_types, raise_errors=raise_errors)
         
         for release in all_releases:
             release_date = release.get("release_date", "")

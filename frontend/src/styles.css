@@ -1998,6 +1998,48 @@ body::before {
   font-size: 14px;
 }
 
+.search-modal-form {
+  display: flex;
+  gap: 10px;
+  margin: 20px 28px;
+  flex-wrap: wrap;
+}
+
+.search-modal-form .search-modal-input {
+  margin: 0;
+  flex: 2 1 220px;
+}
+
+.search-modal-form .search-modal-input--artist {
+  flex: 1.4 1 180px;
+}
+
+.search-modal-submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 96px;
+  padding: 0 20px;
+  background: var(--accent);
+  color: white;
+  border: none;
+  border-radius: var(--radius-lg);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.search-modal-submit:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.search-modal-submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .search-modal-input {
   display: flex;
   align-items: center;
@@ -3289,4 +3331,204 @@ body::before {
   text-align: center;
   color: var(--text-muted);
   font-size: 14px;
+}
+
+/* Release check report */
+.report-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 10px 14px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.report-card:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.report-card--unseen {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.report-card--bad .report-card-title {
+  color: var(--accent-red);
+}
+
+.report-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.report-card-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.report-card-summary {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.report-modal .modal-content {
+  max-width: 720px;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.report-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 28px 72px 12px 28px;
+}
+
+.report-header h2 {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.report-body {
+  padding: 0 28px 28px;
+  overflow-y: auto;
+}
+
+.report-meta {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.report-error {
+  color: var(--accent-red);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.report-section {
+  margin-top: 16px;
+  padding: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+
+.report-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.report-section-header h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.report-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.report-status--completed { color: var(--success); }
+.report-status--error,
+.report-status--interrupted { color: var(--accent-red); }
+.report-status--cancelled { color: var(--accent-yellow); }
+
+.report-numbers {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.report-numbers > div {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border-radius: var(--radius-sm);
+}
+
+.report-numbers strong {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-numbers span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.report-numbers--bad strong {
+  color: var(--accent-red);
+}
+
+.report-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+}
+
+.report-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border-color);
+}
+
+.report-list-main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.report-list-side {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-list-error {
+  flex-shrink: 1;
+  max-width: 60%;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-failures {
+  margin-top: 12px;
+}
+
+.report-failures summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
 }

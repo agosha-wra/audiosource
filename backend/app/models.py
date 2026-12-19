@@ -103,6 +103,26 @@ class UpcomingReleasesStatus(Base):
     error_message = Column(Text, nullable=True)
 
 
+class ReleaseCheckReport(Base):
+    """Summary of one run of the release checks (nightly or manual).
+
+    A nightly run fills both sections; a manual run fills only the job that was
+    launched. Each section is JSON: status, artists_checked, total_artists,
+    added (list of {artist, title, release_date}), failures (list of
+    {artist, error}), error, started_at, completed_at.
+    """
+    __tablename__ = "release_check_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    trigger = Column(String(20), default="nightly")  # nightly, manual
+    status = Column(String(20), default="running")  # running, completed, error, cancelled, interrupted
+    started_at = Column(DateTime, default=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+    upcoming = Column(Text, nullable=True)
+    fetch_missing = Column(Text, nullable=True)
+    seen = Column(Boolean, default=False, nullable=False)
+
+
 class NewRelease(Base):
     """New releases scraped from Album of the Year (AOTY)."""
     __tablename__ = "new_releases"
@@ -161,6 +181,9 @@ class Download(Base):
     # True when the user pointed the album at an existing folder in the downloads dir
     # instead of searching Soulseek (no slskd user / remote folder involved).
     is_manual = Column(Boolean, default=False, nullable=False, server_default="false")
+    # True once the individually failed files of the current source were re-queued
+    # (done at most once per source, reset when a new source is picked).
+    failed_files_retried = Column(Boolean, default=False, nullable=False, server_default="false")
     total_files = Column(Integer, default=0)
     completed_files = Column(Integer, default=0)
     total_bytes = Column(Integer, default=0)
@@ -181,9 +204,6 @@ class Download(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     started_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
-    # True once the individually failed files of the current source were re-queued
-    # (done at most once per source, reset when a new source is picked).
-    failed_files_retried = Column(Boolean, default=False, nullable=False, server_default="false")
     # When the download left the queue / was (re)started. The stuck-download timeout is
     # measured from here (falling back to created_at) so a long-queued album isn't
     # timed out the moment it is released.

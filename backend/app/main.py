@@ -9,7 +9,7 @@ import threading
 import asyncio
 
 from app.database import get_db, engine, Base, SessionLocal
-from app.models import Album, Artist, ScanStatus, ScanSchedule, UpcomingReleasesStatus, Download, AOTYEnrichmentStatus, NewReleasesScrapeStatus
+from app.models import Album, Artist, ScanStatus, ScanSchedule, UpcomingReleasesStatus, Download, AOTYEnrichmentStatus, NewReleasesScrapeStatus, ReleaseCheckReport
 from app.schemas import (
     AlbumResponse,
     AlbumDetailResponse,
@@ -41,6 +41,7 @@ from app.schemas import (
     SlskdSettingsResponse,
     BeetsCandidateResponse,
     BeetsAppliedMatchResponse,
+    ReleaseCheckReportResponse,
 )
 from app.config import get_settings
 from difflib import SequenceMatcher
@@ -98,7 +99,6 @@ def run_migrations():
         except Exception as e:
             print(f"Migration check failed (may be normal on first run): {e}")
 
-        for col in ("slskd_remote_folder", "local_folder_path"):
         # failed_files_retried: failed files of the current source were re-queued once
         try:
             conn.execute(text("ALTER TABLE downloads ADD COLUMN IF NOT EXISTS failed_files_retried BOOLEAN NOT NULL DEFAULT FALSE"))
@@ -106,6 +106,7 @@ def run_migrations():
         except Exception as e:
             print(f"Migration check failed (may be normal on first run): {e}")
 
+        for col in ("slskd_remote_folder", "local_folder_path"):
             try:
                 result = conn.execute(text(
                     "SELECT column_name FROM information_schema.columns "
@@ -123,7 +124,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.13",
+    version="2.0.14",
 )
 
 # CORS middleware for frontend
@@ -219,6 +220,11 @@ def run_aoty_enrichment_in_background():
         print("[AOTY] Enrichment background task finished")
 
 
+# Nightly release checks may only start within this many hours after the
+# nightly hour (nightly_scan_hour_utc).
+NIGHTLY_RELEASE_WINDOW_HOURS = 4
+
+
 async def scheduled_scan_loop():
     """Background loop that checks for scheduled scans and upcoming releases."""
     global _scheduler_running
@@ -256,38 +262,33 @@ async def scheduled_scan_loop():
                             schedule.next_scan_at = today_trigger + timedelta(days=1)
                             db.commit()
 
-                # Nightly upcoming releases + fetch-missing albums
+                # Nightly release checks (upcoming releases, then missing albums).
+                # Only started inside the nightly window so a restart during the
+                # day doesn't kick off a long MusicBrainz crawl. The manual
+                # buttons still work at any time. last_discography_fetch_at is
+                # only written here, so it marks "the nightly run happened".
                 upcoming_status = db.query(UpcomingReleasesStatus).first()
-                if upcoming_status and nightly_window_open:
+                in_release_window = (
+                    today_trigger <= now < today_trigger + timedelta(hours=NIGHTLY_RELEASE_WINDOW_HOURS)
+                )
+                if upcoming_status and in_release_window:
                     upcoming_busy = upcoming_status.status in ("scanning", "pending")
-
-                    should_check = (
-                        upcoming_status.last_check_at is None
-                        or upcoming_status.last_check_at < today_trigger
+                    already_ran = (
+                        upcoming_status.last_discography_fetch_at is not None
+                        and upcoming_status.last_discography_fetch_at >= today_trigger
                     )
-                    if should_check and not upcoming_busy:
-                        print(f"Starting nightly upcoming releases check at {now}")
+                    if not already_ran and not upcoming_busy:
+                        print(f"Starting nightly release checks at {now}")
                         # Mark preemptively so cancellations don't cause the
                         # scheduler to re-trigger this run the same night.
-                        upcoming_status.last_check_at = now
-                        db.commit()
-                        thread = threading.Thread(target=run_upcoming_check_in_background)
-                        thread.start()
-                        # Mark as busy locally so we don't also kick off the
-                        # fetch-missing job in this same tick.
-                        upcoming_busy = True
-
-                    should_fetch_discography = (
-                        upcoming_status.last_discography_fetch_at is None
-                        or upcoming_status.last_discography_fetch_at < today_trigger
-                    )
-                    if should_fetch_discography and not upcoming_busy:
-                        print(f"Starting nightly fetch missing albums at {now}")
                         upcoming_status.last_discography_fetch_at = now
                         db.commit()
-                        thread = threading.Thread(target=run_fetch_missing_albums_in_background)
-                        thread.start()
-                
+                        threading.Thread(
+                            target=run_release_checks,
+                            args=(["upcoming", "fetch_missing"], "nightly"),
+                            daemon=True,
+                        ).start()
+
                 # Check for vinyl releases hourly
                 from app.models import VinylReleasesScrapeStatus
                 vinyl_status = db.query(VinylReleasesScrapeStatus).first()
@@ -383,6 +384,8 @@ async def startup_event():
         except Exception as e:
             print(f"Migration note: {e}")
     
+    recover_interrupted_release_checks()
+
     # Create default schedule if it doesn't exist
     db = SessionLocal()
     try:
@@ -424,7 +427,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.13"}
+    return {"message": "AudioSource API", "version": "2.0.14"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -1091,13 +1094,15 @@ def remove_from_wishlist(album_id: int, db: Session = Depends(get_db)):
 # ============ MusicBrainz Search ============
 
 @app.get("/api/search/musicbrainz", response_model=List[MusicBrainzSearchResult])
-def search_musicbrainz(q: str, db: Session = Depends(get_db)):
-    """Search MusicBrainz for albums."""
-    if not q or len(q) < 2:
+def search_musicbrainz(q: str = "", artist: Optional[str] = None, db: Session = Depends(get_db)):
+    """Search MusicBrainz for albums, optionally restricted to an artist."""
+    q = q.strip()
+    artist = (artist or "").strip() or None
+    if len(q) < 2 and not artist:
         return []
-    
+
     # Search MusicBrainz
-    results = MusicBrainzService.search_releases_multi(q, limit=20)
+    results = MusicBrainzService.search_releases_multi(q, limit=25, artist=artist)
     
     # Check which ones we already have
     response = []
@@ -1129,13 +1134,89 @@ def search_musicbrainz(q: str, db: Session = Depends(get_db)):
 _upcoming_lock = threading.Lock()
 
 
-def run_upcoming_check_in_background():
-    """Run the upcoming releases check in a background thread."""
+def _release_job_section(service: UpcomingReleasesService, status: UpcomingReleasesStatus, started_at: datetime) -> dict:
+    return {
+        "status": status.status,
+        "artists_checked": status.artists_checked or 0,
+        "total_artists": status.total_artists or 0,
+        "added": service.added,
+        "failures": service.failures,
+        "error": status.error_message,
+        "started_at": started_at.isoformat(),
+        "completed_at": datetime.utcnow().isoformat(),
+    }
+
+
+def run_release_checks(jobs: List[str], trigger: str):
+    """Run release-check jobs one after the other and store a report.
+
+    jobs is any of "upcoming" (upcoming releases -> wishlist) and
+    "fetch_missing" (full discographies -> missing albums). A cancel stops the
+    remaining jobs too.
+    """
+    import json
     db = SessionLocal()
     try:
         with _upcoming_lock:
-            service = UpcomingReleasesService(db)
-            service.check_upcoming_releases()
+            report = ReleaseCheckReport(trigger=trigger, status="running", started_at=datetime.utcnow())
+            db.add(report)
+            db.commit()
+
+            outcomes = []
+            for job in jobs:
+                service = UpcomingReleasesService(db)
+                started_at = datetime.utcnow()
+                try:
+                    if job == "upcoming":
+                        status = service.check_upcoming_releases()
+                    else:
+                        status = service.fetch_missing_albums_for_all_artists()
+                    section = _release_job_section(service, status, started_at)
+                except Exception as e:
+                    db.rollback()
+                    section = {
+                        "status": "error", "artists_checked": 0, "total_artists": 0,
+                        "added": service.added, "failures": service.failures, "error": str(e),
+                        "started_at": started_at.isoformat(), "completed_at": datetime.utcnow().isoformat(),
+                    }
+                setattr(report, job, json.dumps(section))
+                db.commit()
+                outcomes.append(section["status"])
+                if section["status"] == "cancelled":
+                    break
+
+            if "error" in outcomes:
+                report.status = "error"
+            elif "cancelled" in outcomes:
+                report.status = "cancelled"
+            else:
+                report.status = "completed"
+            report.completed_at = datetime.utcnow()
+            db.commit()
+    finally:
+        db.close()
+
+
+def run_upcoming_check_in_background():
+    """Run the upcoming releases check (manual trigger) in a background thread."""
+    run_release_checks(["upcoming"], "manual")
+
+
+def recover_interrupted_release_checks():
+    """A restart kills the check thread but leaves its status 'scanning', which
+    kept the sidebar progress bar up forever and blocked the nightly run."""
+    db = SessionLocal()
+    try:
+        status = db.query(UpcomingReleasesStatus).first()
+        if status and status.status in ("scanning", "pending"):
+            print(f"Resetting release check status stuck in '{status.status}' after restart")
+            status.status = "error"
+            status.error_message = "Interrupted by a server restart"
+            status.completed_at = datetime.utcnow()
+        for report in db.query(ReleaseCheckReport).filter(ReleaseCheckReport.status == "running").all():
+            report.status = "interrupted"
+            report.completed_at = datetime.utcnow()
+        db.commit()
     finally:
         db.close()
 
@@ -1209,14 +1290,8 @@ def get_upcoming_albums(db: Session = Depends(get_db)):
 
 # Background task for fetching missing albums
 def run_fetch_missing_albums_in_background():
-    """Run the missing albums fetch in a background thread."""
-    db = SessionLocal()
-    try:
-        with _upcoming_lock:
-            service = UpcomingReleasesService(db)
-            service.fetch_missing_albums_for_all_artists()
-    finally:
-        db.close()
+    """Run the missing albums fetch (manual trigger) in a background thread."""
+    run_release_checks(["fetch_missing"], "manual")
 
 
 @app.post("/api/artists/fetch-missing", response_model=UpcomingReleasesStatusResponse)
@@ -1244,6 +1319,45 @@ def fetch_missing_albums(
     background_tasks.add_task(run_fetch_missing_albums_in_background)
     
     return status
+
+
+# ============ Release check reports ============
+
+def _report_to_response(report: ReleaseCheckReport) -> ReleaseCheckReportResponse:
+    import json
+    return ReleaseCheckReportResponse(
+        id=report.id,
+        trigger=report.trigger,
+        status=report.status,
+        started_at=report.started_at,
+        completed_at=report.completed_at,
+        seen=report.seen,
+        upcoming=json.loads(report.upcoming) if report.upcoming else None,
+        fetch_missing=json.loads(report.fetch_missing) if report.fetch_missing else None,
+    )
+
+
+@app.get("/api/release-reports", response_model=List[ReleaseCheckReportResponse])
+def list_release_reports(limit: int = 14, db: Session = Depends(get_db)):
+    """Most recent release-check reports, newest first."""
+    reports = (
+        db.query(ReleaseCheckReport)
+        .order_by(ReleaseCheckReport.started_at.desc())
+        .limit(max(1, min(limit, 100)))
+        .all()
+    )
+    return [_report_to_response(r) for r in reports]
+
+
+@app.post("/api/release-reports/{report_id}/seen", response_model=ReleaseCheckReportResponse)
+def mark_release_report_seen(report_id: int, db: Session = Depends(get_db)):
+    report = db.query(ReleaseCheckReport).filter(ReleaseCheckReport.id == report_id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    report.seen = True
+    db.commit()
+    db.refresh(report)
+    return _report_to_response(report)
 
 
 # ============ New Releases (AOTY Scraping) ============

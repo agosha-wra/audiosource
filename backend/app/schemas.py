@@ -157,6 +157,39 @@ class UpcomingReleasesStatusResponse(BaseModel):
         from_attributes = True
 
 
+class ReleaseCheckItem(BaseModel):
+    artist: str
+    title: str
+    release_date: Optional[str] = None
+
+
+class ReleaseCheckFailure(BaseModel):
+    artist: str
+    error: str
+
+
+class ReleaseCheckSection(BaseModel):
+    status: str
+    artists_checked: int = 0
+    total_artists: int = 0
+    added: List[ReleaseCheckItem] = []
+    failures: List[ReleaseCheckFailure] = []
+    error: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+
+class ReleaseCheckReportResponse(BaseModel):
+    id: int
+    trigger: str
+    status: str
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    seen: bool = False
+    upcoming: Optional[ReleaseCheckSection] = None
+    fetch_missing: Optional[ReleaseCheckSection] = None
+
+
 # New Releases (AOTY) schemas
 class NewReleaseResponse(BaseModel):
     id: int

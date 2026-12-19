@@ -1,4 +1,5 @@
-import type { View, Stats, ScanStatus, UpcomingStatus } from '../types';
+import type { View, Stats, ScanStatus, UpcomingStatus, ReleaseCheckReport } from '../types';
+import { reportTotals, REPORT_STATUS_LABEL } from './ReleaseReportModal';
 
 interface SidebarProps {
   currentView: View;
@@ -12,6 +13,8 @@ interface SidebarProps {
   onCheckUpcoming: () => void;
   onCancelScan?: () => void;
   onCancelUpcoming?: () => void;
+  latestReport?: ReleaseCheckReport | null;
+  onOpenReport?: () => void;
   isOpen?: boolean;
 }
 
@@ -27,6 +30,8 @@ export default function Sidebar({
   onCheckUpcoming,
   onCancelScan,
   onCancelUpcoming,
+  latestReport,
+  onOpenReport,
   isOpen = false
 }: SidebarProps) {
   const progress = scanStatus && scanStatus.total_folders > 0
@@ -153,6 +158,27 @@ export default function Sidebar({
           </div>
         </div>
         
+        {latestReport && onOpenReport && (() => {
+          const { added, failed } = reportTotals(latestReport);
+          const bad = latestReport.status !== 'completed' && latestReport.status !== 'running';
+          return (
+            <button
+              className={`report-card ${latestReport.seen ? '' : 'report-card--unseen'} ${bad ? 'report-card--bad' : ''}`}
+              onClick={onOpenReport}
+              title="Open the release check report"
+            >
+              <span className="report-card-title">
+                {!latestReport.seen && <span className="report-card-dot" />}
+                {latestReport.trigger === 'nightly' ? 'Last night' : 'Last check'}
+                {latestReport.status !== 'completed' && ` · ${REPORT_STATUS_LABEL[latestReport.status] ?? latestReport.status}`}
+              </span>
+              <span className="report-card-summary">
+                {added} added{failed > 0 ? ` · ${failed} failed` : ''}
+              </span>
+            </button>
+          );
+        })()}
+
         {isScanning ? (
           <div className="scan-status">
             <div className="scan-progress">

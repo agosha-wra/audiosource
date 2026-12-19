@@ -313,3 +313,25 @@ export interface UserSettings {
   id: number;
   concert_city: string | null;
 }
+
+export interface ReleaseCheckSection {
+  status: 'scanning' | 'completed' | 'error' | 'cancelled' | string;
+  artists_checked: number;
+  total_artists: number;
+  added: { artist: string; title: string; release_date: string | null }[];
+  failures: { artist: string; error: string }[];
+  error: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface ReleaseCheckReport {
+  id: number;
+  trigger: 'nightly' | 'manual' | string;
+  status: 'running' | 'completed' | 'error' | 'cancelled' | 'interrupted' | string;
+  started_at: string | null;
+  completed_at: string | null;
+  seen: boolean;
+  upcoming: ReleaseCheckSection | null;
+  fetch_missing: ReleaseCheckSection | null;
+}

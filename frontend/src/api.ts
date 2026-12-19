@@ -1,4 +1,4 @@
-import type { Album, Artist, ScanStatus, Stats, MusicBrainzSearchResult, WishlistAddRequest, UpcomingStatus, NewRelease, NewReleasesScrapeStatus, Download, BatchDownloadResult, DownloadFolderListing, DownloadQueueStatus, DiscogsImportStatus, SlskdStatus, BannedSlskdUser, MetadataMatchCandidate, AppSettings, VinylRelease, VinylReleasesScrapeStatus, BeetsCandidate } from './types';
+import type { Album, Artist, ScanStatus, Stats, MusicBrainzSearchResult, WishlistAddRequest, UpcomingStatus, NewRelease, NewReleasesScrapeStatus, Download, BatchDownloadResult, DownloadFolderListing, DownloadQueueStatus, DiscogsImportStatus, SlskdStatus, BannedSlskdUser, MetadataMatchCandidate, AppSettings, VinylRelease, VinylReleasesScrapeStatus, BeetsCandidate, ReleaseCheckReport } from './types';
 
 const API_BASE = '/api';
 
@@ -93,9 +93,10 @@ export async function removeFromWishlist(albumId: number): Promise<void> {
 }
 
 // MusicBrainz Search
-export async function searchMusicBrainz(query: string): Promise<MusicBrainzSearchResult[]> {
-  if (!query || query.length < 2) return [];
-  return fetchApi<MusicBrainzSearchResult[]>(`/search/musicbrainz?q=${encodeURIComponent(query)}`);
+export async function searchMusicBrainz(query: string, artist = ''): Promise<MusicBrainzSearchResult[]> {
+  const params = new URLSearchParams({ q: query.trim() });
+  if (artist.trim()) params.set('artist', artist.trim());
+  return fetchApi<MusicBrainzSearchResult[]>(`/search/musicbrainz?${params.toString()}`);
 }
 
 // Upcoming Releases
@@ -326,4 +327,12 @@ export async function getConcertStatus(): Promise<ConcertScrapeStatus> {
 
 export async function deleteConcert(concertId: number): Promise<void> {
   await fetchApi(`/concerts/${concertId}`, { method: 'DELETE' });
+}
+
+export async function getReleaseReports(limit = 14): Promise<ReleaseCheckReport[]> {
+  return fetchApi<ReleaseCheckReport[]>(`/release-reports?limit=${limit}`);
+}
+
+export async function markReleaseReportSeen(id: number): Promise<ReleaseCheckReport> {
+  return fetchApi<ReleaseCheckReport>(`/release-reports/${id}/seen`, { method: 'POST' });
 }

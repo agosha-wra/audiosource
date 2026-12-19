@@ -9,6 +9,10 @@ interface SearchModalProps {
 
 export default function SearchModal({ onClose, onAlbumAdded }: SearchModalProps) {
   const [query, setQuery] = useState('');
+  const [artist, setArtist] = useState('');
+  // What the current results are for; null until the first search.
+  const [searched, setSearched] = useState<{ query: string; artist: string } | null>(null);
+  const searchSeq = useRef(0);
   const [results, setResults] = useState<MusicBrainzSearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [pendingAction, setPendingAction] = useState<Record<string, 'add' | 'download'>>({});
@@ -35,33 +39,27 @@ export default function SearchModal({ onClose, onAlbumAdded }: SearchModalProps)
     return () => document.removeEventListener('keydown', handleEscape);
   }, []);
 
-  useEffect(() => {
-    if (query.length < 2) {
-      setResults([]);
-      setLoading(false);
-      return;
-    }
+  const canSearch = query.trim().length >= 2 || artist.trim().length > 0;
 
-    // MusicBrainz responses can arrive out of order. Once the query changes, the
-    // cleanup marks this run stale so its results are never applied.
-    let stale = false;
-    const debounce = setTimeout(async () => {
-      setLoading(true);
-      try {
-        const data = await searchMusicBrainz(query);
-        if (!stale) setResults(data);
-      } catch (error) {
-        console.error('Search error:', error);
-      } finally {
-        if (!stale) setLoading(false);
+  const handleSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canSearch) return;
+    // Only the latest search may apply its results.
+    const seq = ++searchSeq.current;
+    const terms = { query: query.trim(), artist: artist.trim() };
+    setLoading(true);
+    try {
+      const data = await searchMusicBrainz(terms.query, terms.artist);
+      if (seq === searchSeq.current) {
+        setResults(data);
+        setSearched(terms);
       }
-    }, 400);
-
-    return () => {
-      stale = true;
-      clearTimeout(debounce);
-    };
-  }, [query]);
+    } catch (error) {
+      console.error('Search error:', error);
+    } finally {
+      if (seq === searchSeq.current) setLoading(false);
+    }
+  };
 
   const wishlistPayload = (result: MusicBrainzSearchResult) => ({
     album_id: result.existing_album_id || undefined,
@@ -140,29 +138,45 @@ export default function SearchModal({ onClose, onAlbumAdded }: SearchModalProps)
           <p>Search MusicBrainz to find albums and add them to your wishlist</p>
         </div>
         
-        <div className="search-modal-input">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="11" cy="11" r="8"/>
-            <path d="M21 21l-4.35-4.35"/>
-          </svg>
-          <input
-            ref={inputRef}
-            type="text"
-            placeholder="Search for albums, artists..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {loading && <div className="search-spinner" />}
-        </div>
+        <form className="search-modal-form" onSubmit={handleSearch}>
+          <div className="search-modal-input">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="11" cy="11" r="8"/>
+              <path d="M21 21l-4.35-4.35"/>
+            </svg>
+            <input
+              ref={inputRef}
+              type="text"
+              placeholder="Album title"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="search-modal-input search-modal-input--artist">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="8" r="4"/>
+              <path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>
+            </svg>
+            <input
+              type="text"
+              placeholder="Artist (optional)"
+              value={artist}
+              onChange={(e) => setArtist(e.target.value)}
+            />
+          </div>
+          <button type="submit" className="search-modal-submit" disabled={!canSearch || loading}>
+            {loading ? <div className="search-spinner" /> : 'Search'}
+          </button>
+        </form>
         
         <div className="search-results">
-          {query.length < 2 ? (
+          {!searched ? (
             <div className="search-hint">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <circle cx="12" cy="12" r="10"/>
                 <path d="M12 16v-4M12 8h.01"/>
               </svg>
-              <p>Type at least 2 characters to search</p>
+              <p>Enter an album title, an artist, or both, then press Search</p>
             </div>
           ) : results.length === 0 && !loading ? (
             <div className="search-hint">
@@ -170,7 +184,7 @@ export default function SearchModal({ onClose, onAlbumAdded }: SearchModalProps)
                 <circle cx="12" cy="12" r="10"/>
                 <circle cx="12" cy="12" r="3"/>
               </svg>
-              <p>No albums found for "{query}"</p>
+              <p>No albums found for {[searched.query && `"${searched.query}"`, searched.artist && `by "${searched.artist}"`].filter(Boolean).join(' ')}</p>
             </div>
           ) : (
             results.map((result) => (

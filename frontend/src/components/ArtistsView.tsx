@@ -17,6 +17,7 @@ interface ArtistsViewProps {
   savedScrollPos: number;
   shouldRestoreScroll: boolean;
   onScrollRestored: () => void;
+  onFetchFinished?: () => void;
 }
 
 const SORT_OPTIONS = [
@@ -47,7 +48,8 @@ export default function ArtistsView({
   onSearchChange,
   savedScrollPos,
   shouldRestoreScroll,
-  onScrollRestored
+  onScrollRestored,
+  onFetchFinished
 }: ArtistsViewProps) {
   const [loading, setLoading] = useState(!loaded);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -178,10 +180,11 @@ export default function ArtistsView({
         const status = await getUpcomingStatus();
         setFetchStatus(status);
         
-        if (status.status === 'completed' || status.status === 'error' || status.status === 'idle') {
+        if (status.status === 'completed' || status.status === 'error' || status.status === 'idle' || status.status === 'cancelled') {
           setFetchingMissing(false);
           // Refresh artists list
           loadArtists();
+          onFetchFinished?.();
         }
       } catch (error) {
         console.error('Error checking fetch status:', error);
@@ -189,7 +192,7 @@ export default function ArtistsView({
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [fetchingMissing, loadArtists]);
+  }, [fetchingMissing, loadArtists, onFetchFinished]);
 
   return (
     <>
