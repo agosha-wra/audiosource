@@ -49,6 +49,7 @@ from app.services.musicbrainz import MusicBrainzService
 from app.services import discogs_import
 from app.services.upcoming import UpcomingReleasesService
 from app.services.listenbrainz import ListenBrainzReleasesService, current_iso_week, previous_iso_week
+from app.services import pitchfork
 
 # Create tables
 Base.metadata.create_all(bind=engine)
@@ -123,7 +124,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.21",
+    version="2.0.22",
 )
 
 # CORS middleware for frontend
@@ -254,6 +255,23 @@ def run_concert_scrape_in_background():
         print("[CONCERTS] Background task finished")
 
 
+# Pitchfork's review feed holds ~6 days of reviews; polling this often never misses one.
+PITCHFORK_POLL_HOURS = 3
+_pitchfork_last_poll: Optional[datetime] = None  # in memory: a restart polls right away
+
+
+def run_pitchfork_poll():
+    db = SessionLocal()
+    try:
+        new = pitchfork.poll_feed(db)
+        if new:
+            print(f"[PITCHFORK] Stored {new} new review(s)")
+    except Exception as e:
+        print(f"[PITCHFORK] Feed poll failed: {e}")
+    finally:
+        db.close()
+
+
 # Nightly release checks may only start within this many hours after the
 # nightly hour (nightly_scan_hour_utc).
 NIGHTLY_RELEASE_WINDOW_HOURS = 4
@@ -338,6 +356,15 @@ async def scheduled_scan_loop():
                             daemon=True,
                         ).start()
 
+                # Pitchfork review feed: only ~6 days deep, so poll every few hours.
+                global _pitchfork_last_poll
+                if (
+                    _pitchfork_last_poll is None
+                    or now - _pitchfork_last_poll > timedelta(hours=PITCHFORK_POLL_HOURS)
+                ):
+                    _pitchfork_last_poll = now
+                    threading.Thread(target=run_pitchfork_poll, daemon=True).start()
+
                 # Check for vinyl releases hourly
                 from app.models import VinylReleasesScrapeStatus
                 vinyl_status = db.query(VinylReleasesScrapeStatus).first()
@@ -413,6 +440,7 @@ async def startup_event():
             conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS aoty_url TEXT"))
             # New-releases details (AllMusic, then ListenBrainz)
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS popularity BIGINT"))
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS in_top BOOLEAN NOT NULL DEFAULT TRUE"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS musicbrainz_id VARCHAR(36)"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS artist_musicbrainz_id VARCHAR(36)"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS genre VARCHAR(200)"))
@@ -495,7 +523,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.21"}
+    return {"message": "AudioSource API", "version": "2.0.22"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -1565,9 +1593,17 @@ def get_new_releases(
     service = ListenBrainzReleasesService(db)
     
     if year and week:
-        releases = service.get_releases(year, week, limit)
+        week_rows = service.get_releases(year, week)
     else:
-        releases = service.get_latest_releases(limit)
+        week_rows = service.get_latest_releases()
+
+    # Show the week's top list plus any other album of the week that Pitchfork
+    # reviewed (matched now, so a late review surfaces it retroactively).
+    # Reviewed albums go first, each group most popular first (rows come sorted).
+    reviews = pitchfork.match_reviews(db, week_rows)
+    releases = [r for r in week_rows if r.in_top or r.id in reviews]
+    releases.sort(key=lambda r: r.id not in reviews)  # stable: keeps popularity order
+    releases = releases[:max(limit, 1) + len(reviews)]
 
     # Hidden albums are returned too (flagged), so the page can offer "Show hidden".
     hidden_urls = set()
@@ -1613,6 +1649,11 @@ def get_new_releases(
             is_owned=matching_album.is_owned if matching_album else False,
             is_wishlisted=matching_album.is_wishlisted if matching_album else False,
             is_hidden=release.aoty_url in hidden_urls,
+            in_top=release.in_top,
+            pitchfork_url=reviews[release.id].url if release.id in reviews else None,
+            pitchfork_summary=reviews[release.id].summary if release.id in reviews else None,
+            pitchfork_author=reviews[release.id].author if release.id in reviews else None,
+            pitchfork_published_at=reviews[release.id].published_at if release.id in reviews else None,
         ))
     
     return result

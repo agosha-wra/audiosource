@@ -27,6 +27,7 @@ USER_AGENT = "AudioSource/2.0 (self-hosted music library; weekly new-releases ch
 REQUEST_TIMEOUT_SECONDS = 30
 POPULARITY_BATCH = 500
 TOP_N = 40
+EXTRAS_KEEP_WEEKS = 12  # how long non-top albums wait for a Pitchfork review
 VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
 
 # Reissues and variants of an old album would otherwise rank on the artist's fame.
@@ -59,7 +60,9 @@ def _session() -> requests.Session:
 
 
 def fetch_week_albums(http: requests.Session, year: int, week: int) -> List[Dict[str, Any]]:
-    """Full albums released in the ISO week (no compilations, live, variants...)."""
+    """Every album released in the ISO week. "candidate" marks the ones eligible for
+    the top list: no compilations/live/soundtracks, no anniversary editions etc.
+    The rest are still kept so a later Pitchfork review can surface them."""
     monday, sunday = week_bounds(year, week)
     response = http.get(
         f"{API_BASE}/explore/fresh-releases/",
@@ -72,18 +75,17 @@ def fetch_week_albums(http: requests.Session, year: int, week: int) -> List[Dict
 
     albums, seen_groups = [], set()
     for r in releases:
-        if r.get("release_group_primary_type") != "Album" or r.get("release_group_secondary_type"):
+        if r.get("release_group_primary_type") != "Album":
             continue
         if not (monday.isoformat() <= (r.get("release_date") or "") <= sunday.isoformat()):
-            continue
-        if VARIANT_TITLE.search(r.get("release_name") or ""):
             continue
         artist_mbids = [m for m in (r.get("artist_mbids") or []) if m != VARIOUS_ARTISTS_MBID]
         group = r.get("release_group_mbid")
         if not artist_mbids or not group or group in seen_groups:
             continue
         seen_groups.add(group)
-        albums.append({**r, "artist_mbids": artist_mbids})
+        candidate = not r.get("release_group_secondary_type") and not VARIANT_TITLE.search(r.get("release_name") or "")
+        albums.append({**r, "artist_mbids": artist_mbids, "candidate": candidate})
     return albums
 
 
@@ -106,11 +108,16 @@ def fetch_artist_popularity(http: requests.Session, artist_mbids: List[str]) -> 
 
 
 def rank_albums(albums: List[Dict[str, Any]], popularity: Dict[str, int], top_n: int = TOP_N) -> List[Dict[str, Any]]:
-    """Top albums by their most popular credited artist; artists nobody listens to are dropped."""
+    """Set each album's popularity (its most popular credited artist) and mark the
+    top_n candidates with in_top. Returns every album, most popular first."""
     for album in albums:
         album["popularity"] = max(popularity.get(m, 0) for m in album["artist_mbids"])
-    ranked = sorted((a for a in albums if a["popularity"] > 0), key=lambda a: a["popularity"], reverse=True)
-    return ranked[:top_n]
+    ranked = sorted(albums, key=lambda a: a["popularity"], reverse=True)
+    top = [a for a in ranked if a["candidate"] and a["popularity"] > 0][:top_n]
+    top_ids = {id(a) for a in top}
+    for album in ranked:
+        album["in_top"] = id(album) in top_ids
+    return ranked
 
 
 def _cover_url(album: Dict[str, Any]) -> str:
@@ -135,14 +142,15 @@ class ListenBrainzReleasesService:
     def fetch_week(self, year: int, week: int) -> List[Dict[str, Any]]:
         http = _session()
         albums = fetch_week_albums(http, year, week)
-        logger.info(f"[LISTENBRAINZ] {year}-W{week}: {len(albums)} full albums")
+        logger.info(f"[LISTENBRAINZ] {year}-W{week}: {len(albums)} albums")
         if not albums:
             return []
         popularity = fetch_artist_popularity(http, [m for a in albums for m in a["artist_mbids"]])
         return rank_albums(albums, popularity)
 
     def save_week(self, year: int, week: int, albums: List[Dict[str, Any]]) -> int:
-        """Replace the stored releases for a week (also drops older AOTY/AllMusic rows)."""
+        """Replace the stored releases for a week (also drops older AOTY/AllMusic rows).
+        Returns how many top-list albums the week has."""
         self.db.query(NewRelease).filter(
             NewRelease.week_year == year, NewRelease.week_number == week
         ).delete(synchronize_session=False)
@@ -171,6 +179,7 @@ class ListenBrainzReleasesService:
                 cover_art_url=_cover_url(album),
                 critic_score=None,
                 popularity=album["popularity"],
+                in_top=album["in_top"],
                 genre=", ".join(tags) or None,
                 musicbrainz_id=album["release_group_mbid"],
                 artist_musicbrainz_id=album["artist_mbids"][0],
@@ -180,8 +189,26 @@ class ListenBrainzReleasesService:
             ))
         self.db.commit()
         return self.db.query(NewRelease).filter(
-            NewRelease.week_year == year, NewRelease.week_number == week
+            NewRelease.week_year == year, NewRelease.week_number == week, NewRelease.in_top == True
         ).count()
+
+    def prune_old_extras(self, keep_weeks: int = EXTRAS_KEEP_WEEKS) -> int:
+        """Drop non-top albums nobody reviewed once their week is keep_weeks old:
+        they are only kept in case a late Pitchfork review surfaces them."""
+        from app.services import pitchfork  # local import: pitchfork imports models too
+
+        cutoff = (date.today() - timedelta(weeks=keep_weeks)).isocalendar()
+        old_extras = self.db.query(NewRelease).filter(
+            NewRelease.in_top == False,
+            (NewRelease.week_year < cutoff[0])
+            | ((NewRelease.week_year == cutoff[0]) & (NewRelease.week_number < cutoff[1])),
+        ).all()
+        reviewed = pitchfork.match_reviews(self.db, old_extras)
+        doomed = [r.id for r in old_extras if r.id not in reviewed]
+        if doomed:
+            self.db.query(NewRelease).filter(NewRelease.id.in_(doomed)).delete(synchronize_session=False)
+            self.db.commit()
+        return len(doomed)
 
     def scrape_weeks(self, weeks: List[Tuple[int, int]]) -> Dict[str, Any]:
         """Fetch and store the given (year, week) pairs; status counts the first."""
@@ -196,6 +223,9 @@ class ListenBrainzReleasesService:
                 count = self.save_week(year, week, self.fetch_week(year, week))
                 if i == 0:
                     found_first = count
+            pruned = self.prune_old_extras()
+            if pruned:
+                logger.info(f"[LISTENBRAINZ] Pruned {pruned} old unreviewed extra albums")
             status.status = "completed"
             status.albums_found = found_first
         except Exception as e:
@@ -207,7 +237,8 @@ class ListenBrainzReleasesService:
         self.db.commit()
         return {"status": status.status, "albums_found": status.albums_found}
 
-    def get_releases(self, year: int, week: int, limit: int = 50) -> List[NewRelease]:
+    def get_releases(self, year: int, week: int) -> List[NewRelease]:
+        """Every stored album for the week (top list and extras), most popular first."""
         return (
             self.db.query(NewRelease)
             .filter(NewRelease.week_year == year, NewRelease.week_number == week)
@@ -216,14 +247,13 @@ class ListenBrainzReleasesService:
                 NewRelease.critic_score.desc().nullslast(),
                 NewRelease.id.asc(),
             )
-            .limit(limit)
             .all()
         )
 
-    def get_latest_releases(self, limit: int = 50) -> List[NewRelease]:
+    def get_latest_releases(self) -> List[NewRelease]:
         latest = self.db.query(NewRelease).order_by(
             NewRelease.week_year.desc(), NewRelease.week_number.desc()
         ).first()
         if not latest:
             return []
-        return self.get_releases(latest.week_year, latest.week_number, limit)
+        return self.get_releases(latest.week_year, latest.week_number)

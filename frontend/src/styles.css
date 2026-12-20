@@ -2770,6 +2770,23 @@ body::before {
   flex: 1;
 }
 
+.pitchfork-badge {
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+
+.pitchfork-badge:hover,
+.pitchfork-badge:focus-visible {
+  background: rgba(239, 68, 68, 0.25);
+  outline: none;
+}
+
 .new-release-hide-btn {
   display: flex;
   align-items: center;

@@ -212,6 +212,12 @@ class NewReleaseResponse(BaseModel):
     is_owned: bool = False
     is_wishlisted: bool = False
     is_hidden: bool = False
+    in_top: bool = True  # False: outside the top list, shown because Pitchfork reviewed it
+    # Pitchfork review, matched when the list is read (so it appears retroactively)
+    pitchfork_url: Optional[str] = None
+    pitchfork_summary: Optional[str] = None
+    pitchfork_author: Optional[str] = None
+    pitchfork_published_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True

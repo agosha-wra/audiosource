@@ -400,7 +400,7 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                         </svg>
                       </div>
                     )}
-                    {release.popularity !== null ? (
+                    {release.popularity ? (
                       <div
                         className="critic-score popularity-score"
                         title={`${release.popularity.toLocaleString()} all-time listens for this artist on ListenBrainz`}
@@ -420,6 +420,29 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                     <div className="new-release-title">{release.album_title}</div>
                     <div className="new-release-artist">{release.artist_name}</div>
                     <div className="new-release-meta">
+                      {release.pitchfork_url && (
+                        <span
+                          className="pitchfork-badge"
+                          role="link"
+                          tabIndex={0}
+                          title={[release.pitchfork_summary, release.pitchfork_author && `— ${release.pitchfork_author}`].filter(Boolean).join(' ') || 'Read the Pitchfork review'}
+                          onClick={(e) => {
+                            // The card is itself a link; a nested <a> isn't valid HTML.
+                            e.preventDefault();
+                            e.stopPropagation();
+                            window.open(release.pitchfork_url!, '_blank', 'noopener,noreferrer');
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              window.open(release.pitchfork_url!, '_blank', 'noopener,noreferrer');
+                            }
+                          }}
+                        >
+                          Pitchfork review
+                        </span>
+                      )}
                       <span className="release-date">{release.release_date || 'TBA'}</span>
                       {release.genre && (
                         <>

@@ -112,6 +112,11 @@ export interface NewRelease {
   musicbrainz_id: string | null; // release group
   artist_musicbrainz_id: string | null;
   is_hidden: boolean; // hidden by the user for this week (survives refetches)
+  in_top: boolean; // false: outside the top list, shown because Pitchfork reviewed it
+  pitchfork_url: string | null; // Pitchfork review, matched when the list is read
+  pitchfork_summary: string | null;
+  pitchfork_author: string | null;
+  pitchfork_published_at: string | null;
   week_year: number;
   week_number: number;
   scraped_at: string;

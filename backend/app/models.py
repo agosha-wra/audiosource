@@ -137,6 +137,8 @@ class NewRelease(Base):
     critic_score = Column(Integer, nullable=True)  # 0-100; AOTY/AllMusic rows only
     num_critics = Column(Integer, nullable=True)  # AOTY rows only
     popularity = Column(BigInteger, nullable=True)  # ListenBrainz all-time listens of the top credited artist
+    # False: not in the week's top list; only shown if Pitchfork reviews it.
+    in_top = Column(Boolean, nullable=False, default=True, server_default="true")
     genre = Column(String(200), nullable=True)  # ListenBrainz tags, comma-separated
     musicbrainz_id = Column(String(36), nullable=True)  # release group
     artist_musicbrainz_id = Column(String(36), nullable=True)
@@ -164,6 +166,22 @@ class HiddenNewRelease(Base):
     week_number = Column(Integer, nullable=False)
     source_url = Column(Text, nullable=False)
     hidden_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PitchforkReview(Base):
+    """A Pitchfork album review seen in its RSS feed (kept; the feed only has ~30)."""
+    __tablename__ = "pitchfork_reviews"
+
+    id = Column(Integer, primary_key=True, index=True)
+    url = Column(Text, nullable=False, unique=True)
+    slug = Column(String(500), nullable=False)
+    title = Column(String(500), nullable=False)
+    title_slug = Column(String(500), nullable=False, index=True)
+    artist_slug = Column(String(500), nullable=True)
+    author = Column(String(200), nullable=True)
+    summary = Column(Text, nullable=True)
+    published_at = Column(DateTime, nullable=True)
+    fetched_at = Column(DateTime, default=datetime.utcnow)
 
 
 class NewReleasesScrapeStatus(Base):
