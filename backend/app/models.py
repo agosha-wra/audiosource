@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from app.database import Base
@@ -124,7 +124,7 @@ class ReleaseCheckReport(Base):
 
 
 class NewRelease(Base):
-    """Weekly releases from AllMusic's Featured New Releases (formerly AOTY)."""
+    """Weekly new releases (ListenBrainz, ranked by artist popularity; formerly AOTY/AllMusic)."""
     __tablename__ = "new_releases"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -132,14 +132,17 @@ class NewRelease(Base):
     album_title = Column(String(500), nullable=False)
     release_date = Column(String(50), nullable=True)  # e.g., "Oct 31"
     release_type = Column(String(100), nullable=True)  # LP, EP, etc.
-    aoty_url = Column(Text, nullable=False, unique=True)  # Source album page URL (name predates AllMusic)
+    aoty_url = Column(Text, nullable=False, unique=True)  # Source album page URL (name predates the switch from AOTY)
     cover_art_url = Column(Text, nullable=True)
-    critic_score = Column(Integer, nullable=True)  # 0-100 (AllMusic rating x10)
-    num_critics = Column(Integer, nullable=True)  # AOTY only
-    genre = Column(String(200), nullable=True)
-    label = Column(String(300), nullable=True)
-    review = Column(Text, nullable=True)  # AllMusic headline review
-    review_author = Column(String(200), nullable=True)
+    critic_score = Column(Integer, nullable=True)  # 0-100; AOTY/AllMusic rows only
+    num_critics = Column(Integer, nullable=True)  # AOTY rows only
+    popularity = Column(BigInteger, nullable=True)  # ListenBrainz all-time listens of the top credited artist
+    genre = Column(String(200), nullable=True)  # ListenBrainz tags, comma-separated
+    musicbrainz_id = Column(String(36), nullable=True)  # release group
+    artist_musicbrainz_id = Column(String(36), nullable=True)
+    label = Column(String(300), nullable=True)  # AllMusic rows only
+    review = Column(Text, nullable=True)  # AllMusic rows only
+    review_author = Column(String(200), nullable=True)  # AllMusic rows only
     week_year = Column(Integer, nullable=False)  # e.g., 2025
     week_number = Column(Integer, nullable=False)  # e.g., 44
     scraped_at = Column(DateTime, default=datetime.utcnow)

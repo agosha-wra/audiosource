@@ -48,7 +48,7 @@ from app.services.scanner import ScannerService
 from app.services.musicbrainz import MusicBrainzService
 from app.services import discogs_import
 from app.services.upcoming import UpcomingReleasesService
-from app.services.allmusic import AllMusicService, current_iso_week, previous_iso_week
+from app.services.listenbrainz import ListenBrainzReleasesService, current_iso_week, previous_iso_week
 
 # Create tables
 Base.metadata.create_all(bind=engine)
@@ -123,7 +123,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.19",
+    version="2.0.20",
 )
 
 # CORS middleware for frontend
@@ -280,6 +280,7 @@ async def scheduled_scan_loop():
                 nightly_window_open = now >= today_trigger
 
                 schedule = db.query(ScanSchedule).first()
+                scan_started_this_tick = False
                 if schedule and schedule.enabled and nightly_window_open:
                     # Run nightly library scan if we haven't already tonight
                     if schedule.last_scan_at is None or schedule.last_scan_at < today_trigger:
@@ -291,6 +292,7 @@ async def scheduled_scan_loop():
                                 args=(False, True)
                             )
                             thread.start()
+                            scan_started_this_tick = True
 
                             schedule.last_scan_at = now
                             schedule.next_scan_at = today_trigger + timedelta(days=1)
@@ -305,7 +307,20 @@ async def scheduled_scan_loop():
                 in_release_window = (
                     today_trigger <= now < today_trigger + timedelta(hours=NIGHTLY_RELEASE_WINDOW_HOURS)
                 )
-                if upcoming_status and in_release_window:
+                # Wait for tonight's library scan and the artist cleanup that follows
+                # it (both run under _scan_lock): the cleanup deletes artists, which
+                # used to crash a release check iterating over them.
+                scan_status = db.query(ScanStatus).first()
+                scan_due_tonight = bool(
+                    schedule and schedule.enabled
+                    and (schedule.last_scan_at is None or schedule.last_scan_at < today_trigger)
+                )
+                scan_busy = (
+                    scan_started_this_tick
+                    or _scan_lock.locked()
+                    or (scan_status is not None and scan_status.status in ("scanning", "pending"))
+                )
+                if upcoming_status and in_release_window and not scan_due_tonight and not scan_busy:
                     upcoming_busy = upcoming_status.status in ("scanning", "pending")
                     already_ran = (
                         upcoming_status.last_discography_fetch_at is not None
@@ -355,15 +370,15 @@ async def scheduled_scan_loop():
                 if timed_out > 0:
                     print(f"Timed out {timed_out} stuck downloads")
                 
-                # Nightly AllMusic new-releases refresh (current + previous week:
-                # AllMusic often publishes a week's picks a few days late).
+                # Nightly new-releases refresh (current + previous week: MusicBrainz
+                # editors keep adding a week's releases for days afterwards).
                 nr_status = db.query(NewReleasesScrapeStatus).first()
                 if (
                     in_release_window
                     and not _aoty_is_running()
                     and (nr_status is None or nr_status.last_scrape_at is None or nr_status.last_scrape_at < today_trigger)
                 ):
-                    print(f"Starting nightly AllMusic new releases refresh at {now}")
+                    print(f"Starting nightly new releases refresh at {now}")
                     this_week = current_iso_week()
                     _aoty_set_running(True)
                     threading.Thread(
@@ -396,7 +411,10 @@ async def startup_event():
             # Add AOTY columns to albums
             conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS critic_score INTEGER"))
             conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS aoty_url TEXT"))
-            # AllMusic new-releases details
+            # New-releases details (AllMusic, then ListenBrainz)
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS popularity BIGINT"))
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS musicbrainz_id VARCHAR(36)"))
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS artist_musicbrainz_id VARCHAR(36)"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS genre VARCHAR(200)"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS label VARCHAR(300)"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS review TEXT"))
@@ -465,7 +483,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.19"}
+    return {"message": "AudioSource API", "version": "2.0.20"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -1410,8 +1428,8 @@ def mark_release_report_seen(report_id: int, db: Session = Depends(get_db)):
     return _report_to_response(report)
 
 
-# ============ New Releases (AllMusic Featured New Releases) ============
-# The _aoty_* names predate the switch from Album of the Year to AllMusic.
+# ============ New Releases (ListenBrainz, ranked by artist popularity) ============
+# The _aoty_* names predate the switch from Album of the Year.
 
 # Background task lock for new-releases fetches
 _aoty_lock = threading.Lock()
@@ -1452,12 +1470,12 @@ def _release_stale_aoty_status(status: NewReleasesScrapeStatus, db: Session) -> 
 
 
 def run_new_releases_fetch(weeks):
-    """Fetch AllMusic picks for the given (year, week) pairs in a background thread.
+    """Fetch new releases for the given (year, week) pairs in a background thread.
     The caller sets _aoty_set_running(True) before starting the thread."""
     db = SessionLocal()
     try:
         with _aoty_lock:
-            AllMusicService(db).scrape_weeks(weeks)
+            ListenBrainzReleasesService(db).scrape_weeks(weeks)
     except Exception as e:
         import traceback
         print(f"New releases fetch error: {e}")
@@ -1481,8 +1499,8 @@ def scrape_new_releases(
     week: Optional[int] = None,
     db: Session = Depends(get_db)
 ):
-    """Fetch AllMusic's featured new releases for a week (default: current week)."""
-    service = AllMusicService(db)
+    """Fetch a week's new releases from ListenBrainz (default: current week)."""
+    service = ListenBrainzReleasesService(db)
     status = _release_stale_aoty_status(service.get_or_create_scrape_status(), db)
 
     if _aoty_is_running():
@@ -1516,7 +1534,7 @@ def scrape_new_releases(
 @app.get("/api/new-releases/status", response_model=NewReleasesScrapeStatusResponse)
 def get_new_releases_scrape_status(db: Session = Depends(get_db)):
     """Get the current new-releases fetch status."""
-    service = AllMusicService(db)
+    service = ListenBrainzReleasesService(db)
     return _release_stale_aoty_status(service.get_or_create_scrape_status(), db)
 
 
@@ -1528,11 +1546,11 @@ def get_new_releases(
     db: Session = Depends(get_db)
 ):
     """
-    Get AllMusic's featured new releases for a week.
+    Get a week's new releases.
     If year/week not specified, returns the latest stored week.
-    Sorted by AllMusic rating (highest first), then AllMusic's own order.
+    Sorted by artist popularity (ListenBrainz listens), most popular first.
     """
-    service = AllMusicService(db)
+    service = ListenBrainzReleasesService(db)
     
     if year and week:
         releases = service.get_releases(year, week, limit)
@@ -1542,12 +1560,16 @@ def get_new_releases(
     # Enrich with database status (owned/wishlisted)
     result = []
     for release in releases:
-        # Try to find matching album in database by title and artist name
-        # Use case-insensitive matching
-        matching_album = db.query(Album).join(Artist).filter(
-            func.lower(Album.title) == func.lower(release.album_title),
-            func.lower(Artist.name) == func.lower(release.artist_name)
-        ).first()
+        # Match by MusicBrainz release group first (ListenBrainz rows have one),
+        # then by case-insensitive title + artist name.
+        matching_album = None
+        if release.musicbrainz_id:
+            matching_album = db.query(Album).filter(Album.musicbrainz_id == release.musicbrainz_id).first()
+        if matching_album is None:
+            matching_album = db.query(Album).join(Artist).filter(
+                func.lower(Album.title) == func.lower(release.album_title),
+                func.lower(Artist.name) == func.lower(release.artist_name)
+            ).first()
         
         result.append(NewReleaseResponse(
             id=release.id,
@@ -1558,10 +1580,10 @@ def get_new_releases(
             url=release.aoty_url,
             cover_art_url=release.cover_art_url,
             critic_score=release.critic_score,
+            popularity=release.popularity,
             genre=release.genre,
-            label=release.label,
-            review=release.review,
-            review_author=release.review_author,
+            musicbrainz_id=release.musicbrainz_id,
+            artist_musicbrainz_id=release.artist_musicbrainz_id,
             week_year=release.week_year,
             week_number=release.week_number,
             scraped_at=release.scraped_at,

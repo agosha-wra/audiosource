@@ -97,7 +97,7 @@ export interface WishlistAddRequest {
   cover_art_url?: string;
 }
 
-// Weekly new releases (AllMusic Featured New Releases)
+// Weekly new releases (ListenBrainz, ranked by artist popularity)
 export interface NewRelease {
   id: number;
   artist_name: string;
@@ -106,11 +106,11 @@ export interface NewRelease {
   release_type: string | null;
   url: string;
   cover_art_url: string | null;
-  critic_score: number | null; // AllMusic rating x10 (0-100)
-  genre: string | null; // comma-separated
-  label: string | null;
-  review: string | null;
-  review_author: string | null;
+  critic_score: number | null; // older AOTY/AllMusic rows only (0-100)
+  popularity: number | null; // all-time ListenBrainz listens of the top credited artist
+  genre: string | null; // ListenBrainz tags, comma-separated
+  musicbrainz_id: string | null; // release group
+  artist_musicbrainz_id: string | null;
   week_year: number;
   week_number: number;
   scraped_at: string;

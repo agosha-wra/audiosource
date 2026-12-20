@@ -124,7 +124,7 @@ export async function fetchMissingAlbums(): Promise<UpcomingStatus> {
   return fetchApi<UpcomingStatus>('/artists/fetch-missing', { method: 'POST' });
 }
 
-// New Releases (AllMusic Featured New Releases)
+// New Releases (ListenBrainz)
 export async function getNewReleases(year?: number, week?: number): Promise<NewRelease[]> {
   const params = new URLSearchParams();
   if (year) params.append('year', year.toString());

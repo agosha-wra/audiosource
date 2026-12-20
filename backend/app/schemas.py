@@ -200,10 +200,10 @@ class NewReleaseResponse(BaseModel):
     url: str
     cover_art_url: Optional[str] = None
     critic_score: Optional[int] = None
+    popularity: Optional[int] = None
     genre: Optional[str] = None
-    label: Optional[str] = None
-    review: Optional[str] = None
-    review_author: Optional[str] = None
+    musicbrainz_id: Optional[str] = None
+    artist_musicbrainz_id: Optional[str] = None
     week_year: int
     week_number: int
     scraped_at: datetime

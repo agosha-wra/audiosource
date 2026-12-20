@@ -3,7 +3,7 @@ from datetime import datetime, date
 from sqlalchemy.orm import Session
 from typing import List
 
-from app.models import Artist, Album, UpcomingReleasesStatus
+from app.models import Artist, Album, Download, UpcomingReleasesStatus
 from app.services.musicbrainz import MusicBrainzService
 
 
@@ -29,8 +29,26 @@ class UpcomingReleasesService:
     def _record_added(self, artist: Artist, title: str, release_date) -> None:
         self.added.append({"artist": artist.name, "title": title, "release_date": release_date})
 
-    def _record_failure(self, artist: Artist, error: Exception) -> None:
-        self.failures.append({"artist": artist.name, "error": str(error)[:300]})
+    def _record_failure(self, artist_name: str, error: Exception) -> None:
+        self.failures.append({"artist": artist_name, "error": str(error)[:300]})
+
+    def _live_artist(self, artist_id: int):
+        """Re-load an artist by id. The nightly artist cleanup or a wishlist removal
+        can delete artists while a long run is iterating, so a row loaded at the
+        start may be gone; None means skip it."""
+        return self.db.get(Artist, artist_id)
+
+    def _fail_run(self, status: UpcomingReleasesStatus, error: Exception, log) -> UpcomingReleasesStatus:
+        """Record a run-level failure. Rolls back first: after a failed flush the
+        session refuses further writes, which used to lose the error and counts."""
+        self.db.rollback()
+        log(f"Release check failed: {error}")
+        status = self.get_or_create_status()
+        status.status = "error"
+        status.error_message = str(error)[:1000]
+        status.completed_at = datetime.utcnow()
+        self.db.commit()
+        return status
 
     def get_artists_with_owned_albums(self) -> List[Artist]:
         """Get all artists that have at least one owned album."""
@@ -71,14 +89,14 @@ class UpcomingReleasesService:
         self.db.commit()
         
         try:
-            artists = self.get_artists_with_owned_albums()
-            status.total_artists = len(artists)
+            artist_ids = [a.id for a in self.get_artists_with_owned_albums()]
+            status.total_artists = len(artist_ids)
             self.db.commit()
             
             today = date.today().isoformat()
             total_found = 0
             
-            for i, artist in enumerate(artists):
+            for i, artist_id in enumerate(artist_ids):
                 # Check if scan was cancelled
                 self.db.refresh(status)
                 if status.status == "cancelled":
@@ -90,10 +108,12 @@ class UpcomingReleasesService:
 
                 status.artists_checked = i + 1
                 self.db.commit()
-                
-                if not artist.musicbrainz_id:
+
+                artist = self._live_artist(artist_id)
+                if artist is None or not artist.musicbrainz_id:
                     continue
-                
+                artist_name = artist.name
+
                 try:
                     # Also fetch artist image if we don't have one
                     if not artist.image_url:
@@ -142,22 +162,20 @@ class UpcomingReleasesService:
                             print(f"Added upcoming release: {release.get('title')} by {artist.name} ({release.get('release_date')})")
                 
                 except Exception as e:
-                    print(f"Error checking releases for {artist.name}: {e}")
-                    self._record_failure(artist, e)
+                    self.db.rollback()
+                    print(f"Error checking releases for {artist_name}: {e}")
+                    self._record_failure(artist_name, e)
                     continue
             
             status.releases_found = total_found
             status.status = "completed"
             status.completed_at = datetime.utcnow()
             status.last_check_at = datetime.utcnow()
-            
+            self.db.commit()
+            return status
+
         except Exception as e:
-            status.status = "error"
-            status.error_message = str(e)
-            status.completed_at = datetime.utcnow()
-        
-        self.db.commit()
-        return status
+            return self._fail_run(status, e, print)
 
     def update_artist_images(self) -> int:
         """Update images for all artists that don't have one yet."""
@@ -205,14 +223,14 @@ class UpcomingReleasesService:
         self.db.commit()
         
         try:
-            artists = self.get_artists_with_owned_albums()
-            status.total_artists = len(artists)
+            artist_ids = [a.id for a in self.get_artists_with_owned_albums()]
+            status.total_artists = len(artist_ids)
             self.db.commit()
             
             # First pass: Clean up duplicate "missing" albums that match owned albums
             logger.info("[FETCH] Cleaning up duplicate missing albums...")
             duplicates_removed = 0
-            for artist in artists:
+            for artist_id in artist_ids:
                 # Check if scan was cancelled
                 self.db.refresh(status)
                 if status.status == "cancelled":
@@ -220,6 +238,10 @@ class UpcomingReleasesService:
                     status.completed_at = datetime.utcnow()
                     self.db.commit()
                     return status
+
+                artist = self._live_artist(artist_id)
+                if artist is None:
+                    continue
 
                 # Get owned albums for this artist
                 owned_albums = self.db.query(Album).filter(
@@ -245,6 +267,10 @@ class UpcomingReleasesService:
                     
                     if missing_title in owned_titles or (missing_clean in owned_titles and len(missing_clean) > 3):
                         logger.info(f"[FETCH] Removing duplicate: {missing.title} by {artist.name}")
+                        # Downloads reference albums (FK): keep their history, unlink it.
+                        self.db.query(Download).filter(Download.album_id == missing.id).update(
+                            {"album_id": None}, synchronize_session=False
+                        )
                         self.db.delete(missing)
                         duplicates_removed += 1
                 
@@ -254,11 +280,11 @@ class UpcomingReleasesService:
             
             total_added = 0
             
-            for i, artist in enumerate(artists):
+            for i, artist_id in enumerate(artist_ids):
                 # Check if scan was cancelled
                 self.db.refresh(status)
                 if status.status == "cancelled":
-                    logger.info(f"[FETCH] Cancelled by user at {i}/{len(artists)}")
+                    logger.info(f"[FETCH] Cancelled by user at {i}/{len(artist_ids)}")
                     status.completed_at = datetime.utcnow()
                     status.releases_found = total_added
                     self.db.commit()
@@ -266,12 +292,14 @@ class UpcomingReleasesService:
 
                 status.artists_checked = i + 1
                 self.db.commit()
-                
-                if not artist.musicbrainz_id:
+
+                artist = self._live_artist(artist_id)
+                if artist is None or not artist.musicbrainz_id:
                     continue
-                
+                artist_name = artist.name
+
                 try:
-                    logger.info(f"[FETCH] Fetching albums for {artist.name} ({i+1}/{len(artists)})")
+                    logger.info(f"[FETCH] Fetching albums for {artist_name} ({i+1}/{len(artist_ids)})")
                     
                     # Also fetch artist image if we don't have one
                     if not artist.image_url:
@@ -342,8 +370,9 @@ class UpcomingReleasesService:
                         logger.info(f"[FETCH] Added: {release_title} by {artist.name}")
                 
                 except Exception as e:
-                    logger.error(f"[FETCH] Error fetching albums for {artist.name}: {e}")
-                    self._record_failure(artist, e)
+                    self.db.rollback()
+                    logger.error(f"[FETCH] Error fetching albums for {artist_name}: {e}")
+                    self._record_failure(artist_name, e)
                     continue
             
             status.releases_found = total_added
@@ -351,13 +380,8 @@ class UpcomingReleasesService:
             status.completed_at = datetime.utcnow()
             status.last_check_at = datetime.utcnow()
             logger.info(f"[FETCH] Completed. Added {total_added} missing albums.")
-            
+            self.db.commit()
+            return status
+
         except Exception as e:
-            import logging
-            logging.getLogger(__name__).error(f"[FETCH] Failed: {e}")
-            status.status = "error"
-            status.error_message = str(e)
-            status.completed_at = datetime.utcnow()
-        
-        self.db.commit()
-        return status
+            return self._fail_run(status, e, logger.error)

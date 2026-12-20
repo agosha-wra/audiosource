@@ -9,8 +9,11 @@ interface NewReleasesViewProps {
   onWeekChange?: (year: number, week: number) => void;
 }
 
-function splitGenres(genre: string | null): string[] {
-  return genre ? genre.split(',').map(g => g.trim()).filter(Boolean) : [];
+// 5806849 -> "5.8M", 493140 -> "493K"
+function formatListens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
+  return String(n);
 }
 
 // Get ISO week number and year for a given date
@@ -67,7 +70,6 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
   const [failedImages, setFailedImages] = useState<Set<number>>(new Set());
   const [wishlisted, setWishlisted] = useState<Set<number>>(new Set());
   const [addingToWishlist, setAddingToWishlist] = useState<Set<number>>(new Set());
-  const [genreFilter, setGenreFilter] = useState<string | null>(null);
 
   const fetchReleases = useCallback(async (year: number, week: number) => {
     setLoading(true);
@@ -167,18 +169,6 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
 
   const isCurrentWeek = selectedYear === currentWeek.year && selectedWeek === currentWeek.week;
 
-  // Genres present this week, most common first (for the filter chips).
-  const weekGenres = (() => {
-    const counts = new Map<string, number>();
-    releases.forEach(r => splitGenres(r.genre).forEach(g => counts.set(g, (counts.get(g) ?? 0) + 1)));
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([g]) => g);
-  })();
-
-  // A genre chip from another week shouldn't hide everything.
-  useEffect(() => {
-    if (genreFilter && !weekGenres.includes(genreFilter)) setGenreFilter(null);
-  }, [genreFilter, weekGenres]);
-
   const handleImageError = (id: number) => {
     setFailedImages(prev => new Set(prev).add(id));
   };
@@ -204,6 +194,8 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
     
     try {
       await addToWishlist({
+        musicbrainz_id: release.musicbrainz_id || undefined,
+        artist_musicbrainz_id: release.artist_musicbrainz_id || undefined,
         title: release.album_title,
         artist_name: release.artist_name,
         release_date: release.release_date || undefined,
@@ -251,7 +243,7 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
         <div className="header-title-group">
           <h1>New Releases</h1>
           <span className="header-subtitle">
-            Featured new releases from AllMusic
+            New albums from ListenBrainz, ranked by artist popularity
           </span>
         </div>
         <div className="header-actions">
@@ -319,22 +311,6 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
           </button>
         )}
         
-        {weekGenres.length > 1 && (
-          <div className="reviews-filter">
-            <span className="filter-label">Genre:</span>
-            <div className="filter-buttons">
-              {[null, ...weekGenres].map((g) => (
-                <button
-                  key={g ?? 'all'}
-                  className={`filter-btn ${genreFilter === g ? 'active' : ''}`}
-                  onClick={() => setGenreFilter(g)}
-                >
-                  {g ?? 'All'}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
       
       <div className="content">
@@ -342,23 +318,16 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
           <div className="loading">
             <div className="loading-spinner" />
           </div>
-        ) : (() => {
-          const filteredReleases = releases.filter(r =>
-            genreFilter === null || splitGenres(r.genre).includes(genreFilter)
-          );
-          
-          return filteredReleases.length === 0 ? (
+        ) : releases.length === 0 ? (
             <div className="empty-state">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <path d="M9 19V6l12-3v13"/>
                 <circle cx="6" cy="18" r="3"/>
                 <circle cx="18" cy="16" r="3"/>
               </svg>
-              {releases.length === 0 ? (
-                <>
-                  <h2>No releases for this week</h2>
+              <h2>No releases for this week</h2>
                   <p>
-                    AllMusic usually publishes a week's picks a few days after its release Friday.
+                    New albums appear as MusicBrainz editors add them, often a few days late.
                     This page refreshes the current and previous week every night.
                   </p>
                   <button className="primary-btn" onClick={handleScrape} disabled={isScraping}>
@@ -368,17 +337,10 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                     </svg>
                     <span>{isScraping ? 'Fetching...' : 'Fetch Releases'}</span>
                   </button>
-                </>
-              ) : (
-                <>
-                  <h2>No releases match filter</h2>
-                  <p>Try another genre.</p>
-                </>
-              )}
             </div>
           ) : (
             <div className="new-releases-grid">
-              {filteredReleases.map((release, index) => (
+              {releases.map((release, index) => (
               <div key={release.id} className="new-release-row">
                 <a
                   href={release.url}
@@ -404,13 +366,19 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                         </svg>
                       </div>
                     )}
-                    {release.critic_score !== null && (
-                      <div 
+                    {release.popularity !== null ? (
+                      <div
+                        className="critic-score popularity-score"
+                        title={`${release.popularity.toLocaleString()} all-time listens for this artist on ListenBrainz`}
+                      >
+                        {formatListens(release.popularity)}
+                      </div>
+                    ) : release.critic_score !== null && (
+                      <div
                         className="critic-score"
                         style={{ backgroundColor: getScoreColor(release.critic_score) }}
-                        title={`AllMusic rating: ${release.critic_score / 20} / 5`}
                       >
-                        {release.critic_score / 20}★
+                        {release.critic_score}
                       </div>
                     )}
                   </div>
@@ -418,21 +386,14 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                     <div className="new-release-title">{release.album_title}</div>
                     <div className="new-release-artist">{release.artist_name}</div>
                     <div className="new-release-meta">
-                      {release.genre && <span className="release-type">{splitGenres(release.genre)[0]}</span>}
                       <span className="release-date">{release.release_date || 'TBA'}</span>
-                      {release.label && (
+                      {release.genre && (
                         <>
                           <span className="meta-separator">•</span>
-                          <span className="release-label">{release.label}</span>
+                          <span className="release-label">{release.genre}</span>
                         </>
                       )}
                     </div>
-                    {release.review && (
-                      <p className="new-release-review">
-                        {release.review}
-                        {release.review_author && <span className="new-release-review-author"> — {release.review_author}</span>}
-                      </p>
-                    )}
                   </div>
                   <div className="aoty-link">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -467,8 +428,7 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
               </div>
             ))}
             </div>
-          );
-        })()}
+        )}
       </div>
     </>
   );
