@@ -9,7 +9,7 @@ import threading
 import asyncio
 
 from app.database import get_db, engine, Base, SessionLocal
-from app.models import Album, Artist, ScanStatus, ScanSchedule, UpcomingReleasesStatus, Download, AOTYEnrichmentStatus, NewReleasesScrapeStatus, ReleaseCheckReport
+from app.models import Album, Artist, ScanStatus, ScanSchedule, UpcomingReleasesStatus, Download, NewReleasesScrapeStatus, ReleaseCheckReport
 from app.schemas import (
     AlbumResponse,
     AlbumDetailResponse,
@@ -24,7 +24,6 @@ from app.schemas import (
     UpcomingReleasesStatusResponse,
     NewReleaseResponse,
     NewReleasesScrapeStatusResponse,
-    AOTYEnrichmentStatusResponse,
     DownloadResponse,
     SlskdStatusResponse,
     BannedSlskdUserResponse,
@@ -49,7 +48,7 @@ from app.services.scanner import ScannerService
 from app.services.musicbrainz import MusicBrainzService
 from app.services import discogs_import
 from app.services.upcoming import UpcomingReleasesService
-from app.services.aoty import AOTYService
+from app.services.allmusic import AllMusicService, current_iso_week, previous_iso_week
 
 # Create tables
 Base.metadata.create_all(bind=engine)
@@ -124,7 +123,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.18",
+    version="2.0.19",
 )
 
 # CORS middleware for frontend
@@ -255,27 +254,6 @@ def run_concert_scrape_in_background():
         print("[CONCERTS] Background task finished")
 
 
-# Forward declare AOTY enrichment function
-_aoty_enrichment_lock = threading.Lock()
-
-def run_aoty_enrichment_in_background():
-    """Run the AOTY enrichment job in a background thread."""
-    print("[AOTY] Enrichment background task started")
-    db = SessionLocal()
-    try:
-        with _aoty_enrichment_lock:
-            service = AOTYService(db)
-            result = service.run_enrichment_job()
-            print(f"[AOTY] Enrichment result: {result}")
-    except Exception as e:
-        import traceback
-        print(f"[AOTY] Enrichment background task error: {e}")
-        print(f"[AOTY] Traceback: {traceback.format_exc()}")
-    finally:
-        db.close()
-        print("[AOTY] Enrichment background task finished")
-
-
 # Nightly release checks may only start within this many hours after the
 # nightly hour (nightly_scan_hour_utc).
 NIGHTLY_RELEASE_WINDOW_HOURS = 4
@@ -377,23 +355,22 @@ async def scheduled_scan_loop():
                 if timed_out > 0:
                     print(f"Timed out {timed_out} stuck downloads")
                 
-                # AOTY Enrichment job - runs every 10 minutes
-                from app.models import AOTYEnrichmentStatus
-                aoty_status = db.query(AOTYEnrichmentStatus).first()
-                if not aoty_status:
-                    # Create initial status
-                    aoty_status = AOTYEnrichmentStatus(status="idle")
-                    db.add(aoty_status)
-                    db.commit()
-                
-                should_enrich = (
-                    aoty_status.last_run_at is None or
-                    (now - aoty_status.last_run_at) > timedelta(minutes=10)
-                )
-                if should_enrich and aoty_status.status != "running":
-                    print(f"Starting scheduled AOTY enrichment at {now}")
-                    thread = threading.Thread(target=run_aoty_enrichment_in_background)
-                    thread.start()
+                # Nightly AllMusic new-releases refresh (current + previous week:
+                # AllMusic often publishes a week's picks a few days late).
+                nr_status = db.query(NewReleasesScrapeStatus).first()
+                if (
+                    in_release_window
+                    and not _aoty_is_running()
+                    and (nr_status is None or nr_status.last_scrape_at is None or nr_status.last_scrape_at < today_trigger)
+                ):
+                    print(f"Starting nightly AllMusic new releases refresh at {now}")
+                    this_week = current_iso_week()
+                    _aoty_set_running(True)
+                    threading.Thread(
+                        target=run_new_releases_fetch,
+                        args=([this_week, previous_iso_week(*this_week)],),
+                        daemon=True,
+                    ).start()
             finally:
                 db.close()
         except Exception as e:
@@ -419,6 +396,11 @@ async def startup_event():
             # Add AOTY columns to albums
             conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS critic_score INTEGER"))
             conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS aoty_url TEXT"))
+            # AllMusic new-releases details
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS genre VARCHAR(200)"))
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS label VARCHAR(300)"))
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS review TEXT"))
+            conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS review_author VARCHAR(200)"))
             # Discogs tag (set by the Discogs collection import)
             conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS from_discogs BOOLEAN DEFAULT FALSE"))
             # Create AOTY enrichment status table if needed
@@ -483,7 +465,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.18"}
+    return {"message": "AudioSource API", "version": "2.0.19"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -1428,9 +1410,10 @@ def mark_release_report_seen(report_id: int, db: Session = Depends(get_db)):
     return _report_to_response(report)
 
 
-# ============ New Releases (AOTY Scraping) ============
+# ============ New Releases (AllMusic Featured New Releases) ============
+# The _aoty_* names predate the switch from Album of the Year to AllMusic.
 
-# Background task lock for AOTY scraping
+# Background task lock for new-releases fetches
 _aoty_lock = threading.Lock()
 _aoty_running_lock = threading.Lock()
 _aoty_running = False
@@ -1460,7 +1443,7 @@ def _release_stale_aoty_status(status: NewReleasesScrapeStatus, db: Session) -> 
     if started and datetime.utcnow() - started < timedelta(seconds=20):
         return status
 
-    print(f"[AOTY] Clearing stale {status.status} status (no scrape thread running)")
+    print(f"[NEW RELEASES] Clearing stale {status.status} status (no fetch thread running)")
     status.status = "error"
     status.error_message = "Previous fetch stopped before it finished. Try again."
     db.commit()
@@ -1468,16 +1451,16 @@ def _release_stale_aoty_status(status: NewReleasesScrapeStatus, db: Session) -> 
     return status
 
 
-def run_aoty_scrape_in_background(year: int = None, week: int = None):
-    """Run the AOTY scrape in a background thread."""
+def run_new_releases_fetch(weeks):
+    """Fetch AllMusic picks for the given (year, week) pairs in a background thread.
+    The caller sets _aoty_set_running(True) before starting the thread."""
     db = SessionLocal()
     try:
         with _aoty_lock:
-            service = AOTYService(db)
-            service.scrape_weekly_releases(year, week)
+            AllMusicService(db).scrape_weeks(weeks)
     except Exception as e:
         import traceback
-        print(f"AOTY scrape error: {e}")
+        print(f"New releases fetch error: {e}")
         traceback.print_exc()
         try:
             status = db.query(NewReleasesScrapeStatus).first()
@@ -1498,11 +1481,8 @@ def scrape_new_releases(
     week: Optional[int] = None,
     db: Session = Depends(get_db)
 ):
-    """
-    Start scraping new releases from Album of the Year (AOTY).
-    Scrapes the weekly releases sorted by critic score.
-    """
-    service = AOTYService(db)
+    """Fetch AllMusic's featured new releases for a week (default: current week)."""
+    service = AllMusicService(db)
     status = _release_stale_aoty_status(service.get_or_create_scrape_status(), db)
 
     if _aoty_is_running():
@@ -1515,9 +1495,10 @@ def scrape_new_releases(
     db.refresh(status)
 
     _aoty_set_running(True)
+    week_to_fetch = (year, week) if year and week else current_iso_week()
     thread = threading.Thread(
-        target=run_aoty_scrape_in_background,
-        args=(year, week),
+        target=run_new_releases_fetch,
+        args=([week_to_fetch],),
         daemon=True,
     )
     try:
@@ -1534,8 +1515,8 @@ def scrape_new_releases(
 
 @app.get("/api/new-releases/status", response_model=NewReleasesScrapeStatusResponse)
 def get_new_releases_scrape_status(db: Session = Depends(get_db)):
-    """Get the current AOTY scrape status."""
-    service = AOTYService(db)
+    """Get the current new-releases fetch status."""
+    service = AllMusicService(db)
     return _release_stale_aoty_status(service.get_or_create_scrape_status(), db)
 
 
@@ -1547,11 +1528,11 @@ def get_new_releases(
     db: Session = Depends(get_db)
 ):
     """
-    Get new releases from AOTY.
-    If year/week not specified, returns the latest week's releases.
-    Results are sorted by critic score descending.
+    Get AllMusic's featured new releases for a week.
+    If year/week not specified, returns the latest stored week.
+    Sorted by AllMusic rating (highest first), then AllMusic's own order.
     """
-    service = AOTYService(db)
+    service = AllMusicService(db)
     
     if year and week:
         releases = service.get_releases(year, week, limit)
@@ -1574,10 +1555,13 @@ def get_new_releases(
             album_title=release.album_title,
             release_date=release.release_date,
             release_type=release.release_type,
-            aoty_url=release.aoty_url,
+            url=release.aoty_url,
             cover_art_url=release.cover_art_url,
             critic_score=release.critic_score,
-            num_critics=release.num_critics,
+            genre=release.genre,
+            label=release.label,
+            review=release.review,
+            review_author=release.review_author,
             week_year=release.week_year,
             week_number=release.week_number,
             scraped_at=release.scraped_at,
@@ -1587,77 +1571,6 @@ def get_new_releases(
         ))
     
     return result
-
-
-# ============ AOTY Enrichment Endpoints ============
-
-@app.get("/api/aoty-enrichment/status", response_model=AOTYEnrichmentStatusResponse)
-def get_aoty_enrichment_status(db: Session = Depends(get_db)):
-    """Get the current AOTY enrichment job status."""
-    service = AOTYService(db)
-    return service.get_or_create_enrichment_status()
-
-
-@app.post("/api/aoty-enrichment/run", response_model=AOTYEnrichmentStatusResponse)
-def run_aoty_enrichment(
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db)
-):
-    """
-    Manually trigger the AOTY enrichment job.
-    Processes one artist and enriches their missing albums with AOTY data.
-    """
-    service = AOTYService(db)
-    status = service.get_or_create_enrichment_status()
-    
-    # If already running, return current status
-    if status.status == "running":
-        return status
-    
-    # Start background enrichment
-    background_tasks.add_task(run_aoty_enrichment_in_background)
-    
-    return status
-
-
-@app.post("/api/artists/{artist_id}/enrich-aoty")
-def enrich_artist_aoty(
-    artist_id: int,
-    db: Session = Depends(get_db)
-):
-    """
-    Manually trigger AOTY enrichment for a specific artist.
-    Fetches critic scores and AOTY links for their missing albums.
-    Runs synchronously so the user sees immediate results.
-    
-    When manually triggered, also resets albums that were previously
-    checked but not found (aoty_url="") so they can be re-tried.
-    """
-    artist = db.query(Artist).filter(Artist.id == artist_id).first()
-    if not artist:
-        raise HTTPException(status_code=404, detail="Artist not found")
-    
-    # Reset albums that were previously checked but not found
-    # This allows re-trying with the improved multi-candidate search
-    db.query(Album).filter(
-        Album.artist_id == artist_id,
-        Album.is_owned == False,
-        Album.aoty_url == ""  # Empty string means checked but not found
-    ).update({Album.aoty_url: None})
-    db.commit()
-    
-    service = AOTYService(db)
-    
-    try:
-        enriched = service.enrich_artist_albums(artist)
-        return {
-            "status": "completed",
-            "artist": artist.name,
-            "enriched": enriched,
-            "message": f"Enriched {enriched} albums with AOTY data"
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ============ Downloads (slskd Integration) ============

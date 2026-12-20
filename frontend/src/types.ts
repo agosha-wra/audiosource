@@ -97,17 +97,20 @@ export interface WishlistAddRequest {
   cover_art_url?: string;
 }
 
-// New Releases from AOTY
+// Weekly new releases (AllMusic Featured New Releases)
 export interface NewRelease {
   id: number;
   artist_name: string;
   album_title: string;
   release_date: string | null;
   release_type: string | null;
-  aoty_url: string;
+  url: string;
   cover_art_url: string | null;
-  critic_score: number | null;
-  num_critics: number | null;
+  critic_score: number | null; // AllMusic rating x10 (0-100)
+  genre: string | null; // comma-separated
+  label: string | null;
+  review: string | null;
+  review_author: string | null;
   week_year: number;
   week_number: number;
   scraped_at: string;

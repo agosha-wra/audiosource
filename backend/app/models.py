@@ -124,7 +124,7 @@ class ReleaseCheckReport(Base):
 
 
 class NewRelease(Base):
-    """New releases scraped from Album of the Year (AOTY)."""
+    """Weekly releases from AllMusic's Featured New Releases (formerly AOTY)."""
     __tablename__ = "new_releases"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -132,10 +132,14 @@ class NewRelease(Base):
     album_title = Column(String(500), nullable=False)
     release_date = Column(String(50), nullable=True)  # e.g., "Oct 31"
     release_type = Column(String(100), nullable=True)  # LP, EP, etc.
-    aoty_url = Column(Text, nullable=False, unique=True)  # Full album page URL
+    aoty_url = Column(Text, nullable=False, unique=True)  # Source album page URL (name predates AllMusic)
     cover_art_url = Column(Text, nullable=True)
-    critic_score = Column(Integer, nullable=True)  # 0-100
-    num_critics = Column(Integer, nullable=True)
+    critic_score = Column(Integer, nullable=True)  # 0-100 (AllMusic rating x10)
+    num_critics = Column(Integer, nullable=True)  # AOTY only
+    genre = Column(String(200), nullable=True)
+    label = Column(String(300), nullable=True)
+    review = Column(Text, nullable=True)  # AllMusic headline review
+    review_author = Column(String(200), nullable=True)
     week_year = Column(Integer, nullable=False)  # e.g., 2025
     week_number = Column(Integer, nullable=False)  # e.g., 44
     scraped_at = Column(DateTime, default=datetime.utcnow)
@@ -143,7 +147,7 @@ class NewRelease(Base):
 
 
 class NewReleasesScrapeStatus(Base):
-    """Status of the AOTY scraping."""
+    """Status of the weekly new-releases fetch."""
     __tablename__ = "new_releases_scrape_status"
 
     id = Column(Integer, primary_key=True, index=True)

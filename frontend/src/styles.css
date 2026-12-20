@@ -2725,8 +2725,28 @@ body::before {
   color: var(--text-secondary);
 }
 
-.new-release-meta .num-critics {
+.new-release-meta .release-label {
   color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.new-release-review {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.new-release-review-author {
+  color: var(--text-muted);
+  font-style: italic;
 }
 
 .aoty-link {

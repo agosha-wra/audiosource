@@ -63,10 +63,6 @@ export async function cleanupArtists(): Promise<{ removed: number; names: string
   return fetchApi('/artists/cleanup', { method: 'POST' });
 }
 
-export async function enrichArtistAoty(artistId: number): Promise<{ status: string; artist: string; enriched: number; message: string }> {
-  return fetchApi(`/artists/${artistId}/enrich-aoty`, { method: 'POST' });
-}
-
 export async function getStats(): Promise<Stats> {
   return fetchApi<Stats>('/stats');
 }
@@ -128,7 +124,7 @@ export async function fetchMissingAlbums(): Promise<UpcomingStatus> {
   return fetchApi<UpcomingStatus>('/artists/fetch-missing', { method: 'POST' });
 }
 
-// New Releases (AOTY)
+// New Releases (AllMusic Featured New Releases)
 export async function getNewReleases(year?: number, week?: number): Promise<NewRelease[]> {
   const params = new URLSearchParams();
   if (year) params.append('year', year.toString());

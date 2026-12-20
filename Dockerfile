@@ -18,8 +18,7 @@ FROM python:3.11-slim-bookworm
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    MUSIC_FOLDER=/music \
-    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+    MUSIC_FOLDER=/music
 
 WORKDIR /app
 
@@ -33,19 +32,11 @@ RUN printf '%s\n' \
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# System deps + Playwright Chromium + nginx in one apt layer
+# System deps + nginx in one apt layer
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     gcc \
-    libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
-    libdbus-1-3 libxkbcommon0 libatspi2.0-0 libxcomposite1 libxdamage1 \
-    libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2 \
-    libx11-6 libxcb1 libxext6 libglib2.0-0 fonts-liberation \
-    xvfb \
     nginx \
-    && mkdir -p /opt/ms-playwright \
-    && playwright install chromium \
-    && chmod -R a+rX /opt/ms-playwright \
     && groupadd -g 1000 audiosource \
     && useradd -u 1000 -g 1000 -m -s /bin/bash audiosource \
     && rm -rf /var/lib/apt/lists/*

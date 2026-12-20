@@ -197,10 +197,13 @@ class NewReleaseResponse(BaseModel):
     album_title: str
     release_date: Optional[str] = None
     release_type: Optional[str] = None
-    aoty_url: str
+    url: str
     cover_art_url: Optional[str] = None
     critic_score: Optional[int] = None
-    num_critics: Optional[int] = None
+    genre: Optional[str] = None
+    label: Optional[str] = None
+    review: Optional[str] = None
+    review_author: Optional[str] = None
     week_year: int
     week_number: int
     scraped_at: datetime

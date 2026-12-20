@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import type { Artist, Album } from '../types';
-import { getArtist, getArtistAlbums, enrichArtistAoty } from '../api';
+import { getArtist, getArtistAlbums } from '../api';
 import AlbumCard from './AlbumCard';
 
 interface ArtistDetailViewProps {
@@ -18,8 +18,6 @@ export default function ArtistDetailView({ artistId, onBack, onAlbumClick }: Art
   const [artist, setArtist] = useState<Artist | null>(null);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [loading, setLoading] = useState(true);
-  const [enriching, setEnriching] = useState(false);
-  const [enrichResult, setEnrichResult] = useState<string | null>(null);
 
   const fetchData = async () => {
     try {
@@ -39,26 +37,6 @@ export default function ArtistDetailView({ artistId, onBack, onAlbumClick }: Art
   useEffect(() => {
     fetchData();
   }, [artistId]);
-
-  const handleEnrichAoty = async () => {
-    if (enriching) return;
-    setEnriching(true);
-    setEnrichResult(null);
-    
-    try {
-      const result = await enrichArtistAoty(artistId);
-      setEnrichResult(`✓ Enriched ${result.enriched} albums with AOTY scores`);
-      // Refresh the albums to show the new scores
-      await fetchData();
-    } catch (error) {
-      console.error('Error enriching with AOTY:', error);
-      setEnrichResult('✗ Failed to fetch AOTY data');
-    } finally {
-      setEnriching(false);
-      // Clear the message after 5 seconds
-      setTimeout(() => setEnrichResult(null), 5000);
-    }
-  };
 
   if (loading) {
     return (
@@ -141,32 +119,7 @@ export default function ArtistDetailView({ artistId, onBack, onAlbumClick }: Art
                 </svg>
                 Albums You're Missing ({missingAlbums.length})
               </h3>
-              <button 
-                className={`aoty-enrich-btn ${enriching ? 'loading' : ''}`}
-                onClick={handleEnrichAoty}
-                disabled={enriching}
-                title="Fetch critic scores from Album of the Year"
-              >
-                {enriching ? (
-                  <>
-                    <div className="loading-spinner-small" />
-                    Fetching...
-                  </>
-                ) : (
-                  <>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/>
-                    </svg>
-                    Get AOTY Scores
-                  </>
-                )}
-              </button>
             </div>
-            {enrichResult && (
-              <div className={`enrich-result ${enrichResult.startsWith('✓') ? 'success' : 'error'}`}>
-                {enrichResult}
-              </div>
-            )}
             <div className="albums-grid">
               {missingAlbums.map((album) => (
                 <AlbumCard
