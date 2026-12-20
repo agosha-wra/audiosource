@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import type { NewRelease, NewReleasesScrapeStatus } from '../types';
-import { getNewReleases, scrapeNewReleases, getNewReleasesScrapeStatus, addToWishlist, setNewReleaseHidden } from '../api';
+import type { NewRelease, NewReleasesScrapeStatus, PitchforkReview } from '../types';
+import { getNewReleases, scrapeNewReleases, getNewReleasesScrapeStatus, addToWishlist, setNewReleaseHidden, getPitchforkWeek } from '../api';
 
 interface NewReleasesViewProps {
   onWishlistChange?: () => void;
@@ -71,9 +71,13 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
   const [wishlisted, setWishlisted] = useState<Set<number>>(new Set());
   const [addingToWishlist, setAddingToWishlist] = useState<Set<number>>(new Set());
   const [showHidden, setShowHidden] = useState(false);
+  const [weekReviews, setWeekReviews] = useState<PitchforkReview[]>([]);
+  const [reviewWishlisted, setReviewWishlisted] = useState<Set<number>>(new Set());
 
   const fetchReleases = useCallback(async (year: number, week: number) => {
     setLoading(true);
+    // Reviews published this week load alongside; a failure just hides the section.
+    getPitchforkWeek(year, week).then(setWeekReviews).catch(() => setWeekReviews([]));
     try {
       const data = await getNewReleases(year, week);
       setReleases(data);
@@ -183,6 +187,32 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
       console.error('Error hiding release:', error);
       setReleases(prev => prev.map(r => r.id === release.id ? { ...r, is_hidden: !hidden } : r));
     }
+  };
+
+  const handleWishlistReview = async (review: PitchforkReview) => {
+    if (review.is_owned || review.is_wishlisted || reviewWishlisted.has(review.id)) return;
+    try {
+      await addToWishlist({
+        album_id: review.existing_album_id || undefined,
+        musicbrainz_id: review.musicbrainz_id || undefined,
+        artist_musicbrainz_id: review.artist_musicbrainz_id || undefined,
+        title: review.title,
+        artist_name: review.artist_name,
+        release_date: review.release_date || undefined,
+        cover_art_url: review.thumbnail_url || undefined,
+      });
+      setReviewWishlisted(prev => new Set(prev).add(review.id));
+      onWishlistChange?.();
+    } catch (error) {
+      console.error('Error adding reviewed album to wishlist:', error);
+    }
+  };
+
+  const formatMbDate = (value: string | null) => {
+    if (!value) return 'Not on MusicBrainz yet';
+    const d = new Date(`${value.length === 4 ? `${value}-01-01` : value.length === 7 ? `${value}-01` : value}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return value;
+    return value.length === 4 ? value : d.toLocaleDateString(undefined, { month: 'short', day: value.length === 10 ? 'numeric' : undefined, year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
   };
 
   const handleImageError = (id: number) => {
@@ -339,6 +369,50 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
       </div>
       
       <div className="content">
+        {!loading && weekReviews.length > 0 && (
+          <section className="pitchfork-week">
+            <h2 className="pitchfork-week-title">
+              Reviewed this week <span>{weekReviews.length}</span>
+            </h2>
+            <div className="pitchfork-week-grid">
+              {weekReviews.map(review => {
+                const inLibrary = review.is_owned || review.is_wishlisted || reviewWishlisted.has(review.id);
+                return (
+                  <div key={review.id} className={`pitchfork-week-card review-source-${review.source}`}>
+                    <a href={review.url} target="_blank" rel="noopener noreferrer" className="pitchfork-week-link" title={review.summary || undefined}>
+                      {review.thumbnail_url ? (
+                        <img src={review.thumbnail_url} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                      ) : (
+                        <div className="pitchfork-week-noimg" />
+                      )}
+                      <div className="pitchfork-week-info">
+                        <div className="pitchfork-week-album">{review.title}</div>
+                        <div className="pitchfork-week-artist">{review.artist_name}</div>
+                        <div className="pitchfork-week-meta">
+                          <span className="pitchfork-week-source">{review.source_label}</span> · Released {formatMbDate(review.release_date)}{review.author ? ` · ${review.author}` : ''}
+                        </div>
+                      </div>
+                    </a>
+                    <button
+                      className={`pitchfork-week-wishlist ${review.is_owned ? 'owned' : inLibrary ? 'wishlisted' : ''}`}
+                      onClick={() => handleWishlistReview(review)}
+                      disabled={inLibrary}
+                      title={review.is_owned ? 'Already in library' : inLibrary ? 'In wishlist' : 'Add to wishlist'}
+                    >
+                      {review.is_owned ? (
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="20,6 9,17 4,12"/></svg>
+                      ) : (
+                        <svg viewBox="0 0 24 24" fill={inLibrary ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
+                          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
         {loading ? (
           <div className="loading">
             <div className="loading-spinner" />
@@ -420,29 +494,30 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                     <div className="new-release-title">{release.album_title}</div>
                     <div className="new-release-artist">{release.artist_name}</div>
                     <div className="new-release-meta">
-                      {release.pitchfork_url && (
+                      {release.reviews.map(review => (
                         <span
-                          className="pitchfork-badge"
+                          key={review.source}
+                          className={`review-badge review-badge-${review.source}`}
                           role="link"
                           tabIndex={0}
-                          title={[release.pitchfork_summary, release.pitchfork_author && `— ${release.pitchfork_author}`].filter(Boolean).join(' ') || 'Read the Pitchfork review'}
+                          title={[review.summary, review.author && `— ${review.author}`].filter(Boolean).join(' ') || `Read the ${review.source_label} review`}
                           onClick={(e) => {
                             // The card is itself a link; a nested <a> isn't valid HTML.
                             e.preventDefault();
                             e.stopPropagation();
-                            window.open(release.pitchfork_url!, '_blank', 'noopener,noreferrer');
+                            window.open(review.url, '_blank', 'noopener,noreferrer');
                           }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               e.stopPropagation();
-                              window.open(release.pitchfork_url!, '_blank', 'noopener,noreferrer');
+                              window.open(review.url, '_blank', 'noopener,noreferrer');
                             }
                           }}
                         >
-                          Pitchfork review
+                          {review.source === 'northern_transmissions' ? 'NT' : review.source_label} review
                         </span>
-                      )}
+                      ))}
                       <span className="release-date">{release.release_date || 'TBA'}</span>
                       {release.genre && (
                         <>

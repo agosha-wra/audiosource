@@ -223,6 +223,10 @@ class ListenBrainzReleasesService:
                 count = self.save_week(year, week, self.fetch_week(year, week))
                 if i == 0:
                     found_first = count
+            # save_week replaced those weeks' rows, including albums that were only
+            # there because Pitchfork reviewed them: put those back.
+            from app.services import pitchfork
+            pitchfork.place_on_release_weeks(self.db)
             pruned = self.prune_old_extras()
             if pruned:
                 logger.info(f"[LISTENBRAINZ] Pruned {pruned} old unreviewed extra albums")

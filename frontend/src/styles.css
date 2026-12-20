@@ -2770,7 +2770,131 @@ body::before {
   flex: 1;
 }
 
-.pitchfork-badge {
+.pitchfork-week {
+  margin-bottom: 28px;
+}
+
+.pitchfork-week-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+.pitchfork-week-title span {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  font-size: 12px;
+}
+
+.pitchfork-week-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.pitchfork-week-card {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.pitchfork-week-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color var(--transition);
+}
+
+.pitchfork-week-link:hover {
+  border-color: #ef4444;
+}
+
+.pitchfork-week-link img,
+.pitchfork-week-noimg {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--bg-hover);
+}
+
+.pitchfork-week-info {
+  min-width: 0;
+}
+
+.pitchfork-week-album,
+.pitchfork-week-artist,
+.pitchfork-week-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pitchfork-week-album {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.pitchfork-week-artist {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.pitchfork-week-meta {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pitchfork-week-wishlist {
+  width: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.pitchfork-week-wishlist svg {
+  width: 18px;
+  height: 18px;
+}
+
+.pitchfork-week-wishlist:hover:not(:disabled),
+.pitchfork-week-wishlist.wishlisted {
+  color: #ef4444;
+  border-color: #ef4444;
+}
+
+.pitchfork-week-wishlist.owned {
+  color: #22c55e;
+  border-color: #22c55e;
+}
+
+.pitchfork-week-wishlist:disabled {
+  cursor: default;
+}
+
+.review-badge {
   padding: 3px 9px;
   border-radius: var(--radius-sm);
   background: rgba(239, 68, 68, 0.12);
@@ -2781,10 +2905,33 @@ body::before {
   transition: background var(--transition);
 }
 
-.pitchfork-badge:hover,
-.pitchfork-badge:focus-visible {
+.review-badge:hover,
+.review-badge:focus-visible {
   background: rgba(239, 68, 68, 0.25);
   outline: none;
+}
+
+.review-badge-northern_transmissions {
+  background: rgba(56, 189, 248, 0.12);
+  color: #38bdf8;
+}
+
+.review-badge-northern_transmissions:hover,
+.review-badge-northern_transmissions:focus-visible {
+  background: rgba(56, 189, 248, 0.25);
+}
+
+.pitchfork-week-source {
+  font-weight: 600;
+  color: #f87171;
+}
+
+.review-source-northern_transmissions .pitchfork-week-source {
+  color: #38bdf8;
+}
+
+.review-source-northern_transmissions .pitchfork-week-link:hover {
+  border-color: #38bdf8;
 }
 
 .new-release-hide-btn {

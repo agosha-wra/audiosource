@@ -1,4 +1,4 @@
-import type { Album, Artist, ScanStatus, Stats, MusicBrainzSearchResult, WishlistAddRequest, UpcomingStatus, NewRelease, NewReleasesScrapeStatus, Download, BatchDownloadResult, DownloadFolderListing, DownloadQueueStatus, DiscogsImportStatus, SlskdStatus, BannedSlskdUser, MetadataMatchCandidate, AppSettings, VinylRelease, VinylReleasesScrapeStatus, BeetsCandidate, ReleaseCheckReport } from './types';
+import type { Album, Artist, ScanStatus, Stats, MusicBrainzSearchResult, WishlistAddRequest, UpcomingStatus, NewRelease, NewReleasesScrapeStatus, Download, BatchDownloadResult, DownloadFolderListing, DownloadQueueStatus, DiscogsImportStatus, SlskdStatus, BannedSlskdUser, MetadataMatchCandidate, AppSettings, VinylRelease, VinylReleasesScrapeStatus, BeetsCandidate, ReleaseCheckReport, PitchforkReview } from './types';
 
 const API_BASE = '/api';
 
@@ -343,4 +343,8 @@ export async function markReleaseReportSeen(id: number): Promise<ReleaseCheckRep
 
 export async function setNewReleaseHidden(releaseId: number, hidden: boolean): Promise<{ hidden: boolean }> {
   return fetchApi(`/new-releases/${releaseId}/hide`, { method: hidden ? 'POST' : 'DELETE' });
+}
+
+export async function getPitchforkWeek(year: number, week: number): Promise<PitchforkReview[]> {
+  return fetchApi<PitchforkReview[]>(`/pitchfork/reviews?year=${year}&week=${week}`);
 }

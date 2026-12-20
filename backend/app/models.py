@@ -169,10 +169,12 @@ class HiddenNewRelease(Base):
 
 
 class PitchforkReview(Base):
-    """A Pitchfork album review seen in its RSS feed (kept; the feed only has ~30)."""
+    """A critic album review (kept; the sources only list the latest ones).
+    The table name predates Northern Transmissions: source says which outlet."""
     __tablename__ = "pitchfork_reviews"
 
     id = Column(Integer, primary_key=True, index=True)
+    source = Column(String(30), nullable=False, default="pitchfork", server_default="pitchfork")  # pitchfork, northern_transmissions
     url = Column(Text, nullable=False, unique=True)
     slug = Column(String(500), nullable=False)
     title = Column(String(500), nullable=False)
@@ -180,8 +182,17 @@ class PitchforkReview(Base):
     artist_slug = Column(String(500), nullable=True)
     author = Column(String(200), nullable=True)
     summary = Column(Text, nullable=True)
+    keywords = Column(String(300), nullable=True)  # e.g. "Sunday Review" (old albums)
+    thumbnail_url = Column(Text, nullable=True)
     published_at = Column(DateTime, nullable=True)
     fetched_at = Column(DateTime, default=datetime.utcnow)
+    # Filled by a MusicBrainz lookup after the poll (mb_checked once tried successfully)
+    mb_checked = Column(Boolean, nullable=False, default=False, server_default="false")
+    musicbrainz_id = Column(String(36), nullable=True)  # release group
+    artist_name = Column(String(500), nullable=True)
+    artist_musicbrainz_id = Column(String(36), nullable=True)
+    release_date = Column(String(10), nullable=True)  # YYYY-MM-DD (may be YYYY or YYYY-MM)
+    is_reissue = Column(Boolean, nullable=False, default=False, server_default="false")
 
 
 class NewReleasesScrapeStatus(Base):

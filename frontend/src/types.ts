@@ -112,11 +112,8 @@ export interface NewRelease {
   musicbrainz_id: string | null; // release group
   artist_musicbrainz_id: string | null;
   is_hidden: boolean; // hidden by the user for this week (survives refetches)
-  in_top: boolean; // false: outside the top list, shown because Pitchfork reviewed it
-  pitchfork_url: string | null; // Pitchfork review, matched when the list is read
-  pitchfork_summary: string | null;
-  pitchfork_author: string | null;
-  pitchfork_published_at: string | null;
+  in_top: boolean; // false: outside the top list, shown because a critic reviewed it
+  reviews: ReleaseReviewBadge[]; // critic reviews, matched when the list is read
   week_year: number;
   week_number: number;
   scraped_at: string;
@@ -343,4 +340,35 @@ export interface ReleaseCheckReport {
   seen: boolean;
   upcoming: ReleaseCheckSection | null;
   fetch_missing: ReleaseCheckSection | null;
+}
+
+export type ReviewSource = 'pitchfork' | 'northern_transmissions';
+
+export interface ReleaseReviewBadge {
+  source: ReviewSource;
+  source_label: string;
+  url: string;
+  summary: string | null;
+  author: string | null;
+  published_at: string | null;
+}
+
+// A critic review of new music published in a given week (any release date)
+export interface PitchforkReview {
+  id: number;
+  source: ReviewSource;
+  source_label: string;
+  url: string;
+  title: string;
+  artist_name: string;
+  author: string | null;
+  summary: string | null;
+  thumbnail_url: string | null;
+  published_at: string | null;
+  release_date: string | null; // YYYY-MM-DD from MusicBrainz; null if not found there
+  musicbrainz_id: string | null;
+  artist_musicbrainz_id: string | null;
+  existing_album_id: number | null;
+  is_owned: boolean;
+  is_wishlisted: boolean;
 }

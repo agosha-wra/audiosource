@@ -41,6 +41,8 @@ from app.schemas import (
     BeetsCandidateResponse,
     BeetsAppliedMatchResponse,
     ReleaseCheckReportResponse,
+    PitchforkReviewResponse,
+    ReleaseReviewBadge,
 )
 from app.config import get_settings
 from difflib import SequenceMatcher
@@ -124,7 +126,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.22",
+    version="2.0.23",
 )
 
 # CORS middleware for frontend
@@ -255,7 +257,8 @@ def run_concert_scrape_in_background():
         print("[CONCERTS] Background task finished")
 
 
-# Pitchfork's review feed holds ~6 days of reviews; polling this often never misses one.
+# Pitchfork's review feed holds ~6 days of reviews; polling this often never misses one
+# (Northern Transmissions is polled at the same time).
 PITCHFORK_POLL_HOURS = 3
 _pitchfork_last_poll: Optional[datetime] = None  # in memory: a restart polls right away
 
@@ -264,10 +267,20 @@ def run_pitchfork_poll():
     db = SessionLocal()
     try:
         new = pitchfork.poll_feed(db)
-        if new:
-            print(f"[PITCHFORK] Stored {new} new review(s)")
+        if any(new.values()):
+            stored = ", ".join(f"{pitchfork.SOURCE_LABELS[s]} {n}" for s, n in new.items() if n)
+            print(f"[REVIEWS] Stored new reviews: {stored}")
     except Exception as e:
-        print(f"[PITCHFORK] Feed poll failed: {e}")
+        print(f"[REVIEWS] Fetch failed: {e}")
+    try:
+        # Runs even if the poll failed: earlier lookups may still be pending.
+        looked_up = pitchfork.lookup_on_musicbrainz(db)
+        placed = pitchfork.place_on_release_weeks(db)
+        if looked_up or placed:
+            print(f"[REVIEWS] Looked up {looked_up} review(s) on MusicBrainz, added {placed} to their release week")
+    except Exception as e:
+        db.rollback()
+        print(f"[REVIEWS] MusicBrainz lookup/placement failed: {e}")
     finally:
         db.close()
 
@@ -441,6 +454,14 @@ async def startup_event():
             # New-releases details (AllMusic, then ListenBrainz)
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS popularity BIGINT"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS in_top BOOLEAN NOT NULL DEFAULT TRUE"))
+            # Pitchfork review enrichment (MusicBrainz lookup, reissue flag, thumbnail)
+            for column_sql in (
+                "keywords VARCHAR(300)", "thumbnail_url TEXT", "mb_checked BOOLEAN NOT NULL DEFAULT FALSE",
+                "musicbrainz_id VARCHAR(36)", "artist_name VARCHAR(500)", "artist_musicbrainz_id VARCHAR(36)",
+                "release_date VARCHAR(10)", "is_reissue BOOLEAN NOT NULL DEFAULT FALSE",
+                "source VARCHAR(30) NOT NULL DEFAULT 'pitchfork'",
+            ):
+                conn.execute(text(f"ALTER TABLE pitchfork_reviews ADD COLUMN IF NOT EXISTS {column_sql}"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS musicbrainz_id VARCHAR(36)"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS artist_musicbrainz_id VARCHAR(36)"))
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS genre VARCHAR(200)"))
@@ -523,7 +544,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.22"}
+    return {"message": "AudioSource API", "version": "2.0.23"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -1597,8 +1618,8 @@ def get_new_releases(
     else:
         week_rows = service.get_latest_releases()
 
-    # Show the week's top list plus any other album of the week that Pitchfork
-    # reviewed (matched now, so a late review surfaces it retroactively).
+    # Show the week's top list plus any other album of the week that a critic
+    # (Pitchfork, Northern Transmissions) reviewed (matched now, so a late review surfaces it retroactively).
     # Reviewed albums go first, each group most popular first (rows come sorted).
     reviews = pitchfork.match_reviews(db, week_rows)
     releases = [r for r in week_rows if r.in_top or r.id in reviews]
@@ -1618,16 +1639,7 @@ def get_new_releases(
     # Enrich with database status (owned/wishlisted)
     result = []
     for release in releases:
-        # Match by MusicBrainz release group first (ListenBrainz rows have one),
-        # then by case-insensitive title + artist name.
-        matching_album = None
-        if release.musicbrainz_id:
-            matching_album = db.query(Album).filter(Album.musicbrainz_id == release.musicbrainz_id).first()
-        if matching_album is None:
-            matching_album = db.query(Album).join(Artist).filter(
-                func.lower(Album.title) == func.lower(release.album_title),
-                func.lower(Artist.name) == func.lower(release.artist_name)
-            ).first()
+        matching_album = _find_library_album(db, release.musicbrainz_id, release.album_title, release.artist_name)
         
         result.append(NewReleaseResponse(
             id=release.id,
@@ -1650,12 +1662,60 @@ def get_new_releases(
             is_wishlisted=matching_album.is_wishlisted if matching_album else False,
             is_hidden=release.aoty_url in hidden_urls,
             in_top=release.in_top,
-            pitchfork_url=reviews[release.id].url if release.id in reviews else None,
-            pitchfork_summary=reviews[release.id].summary if release.id in reviews else None,
-            pitchfork_author=reviews[release.id].author if release.id in reviews else None,
-            pitchfork_published_at=reviews[release.id].published_at if release.id in reviews else None,
+            reviews=[
+                ReleaseReviewBadge(
+                    source=review.source,
+                    source_label=pitchfork.SOURCE_LABELS.get(review.source, review.source),
+                    url=review.url,
+                    summary=review.summary,
+                    author=review.author,
+                    published_at=review.published_at,
+                )
+                for review in reviews.get(release.id, [])
+            ],
         ))
     
+    return result
+
+
+def _find_library_album(db: Session, musicbrainz_id: Optional[str], title: str, artist_name: str) -> Optional[Album]:
+    """Library album for a release: by MusicBrainz release group first, then by
+    case-insensitive title + artist name."""
+    if musicbrainz_id:
+        album = db.query(Album).filter(Album.musicbrainz_id == musicbrainz_id).first()
+        if album:
+            return album
+    return db.query(Album).join(Artist).filter(
+        func.lower(Album.title) == func.lower(title),
+        func.lower(Artist.name) == func.lower(artist_name),
+    ).first()
+
+
+@app.get("/api/pitchfork/reviews", response_model=List[PitchforkReviewResponse])
+def get_pitchfork_week(year: int, week: int, db: Session = Depends(get_db)):
+    """Critic reviews of new music published in an ISO week (any release date)."""
+    result = []
+    for review in pitchfork.reviews_published_in_week(db, year, week):
+        artist = pitchfork.display_artist(review)
+        album = _find_library_album(db, review.musicbrainz_id, review.title, artist)
+        result.append(PitchforkReviewResponse(
+            id=review.id,
+            source=review.source,
+            source_label=pitchfork.SOURCE_LABELS.get(review.source, review.source),
+            url=review.url,
+            title=review.title,
+            artist_name=artist,
+            author=review.author,
+            summary=review.summary,
+            thumbnail_url=review.thumbnail_url,
+            published_at=review.published_at,
+            release_date=review.release_date,
+            musicbrainz_id=review.musicbrainz_id,
+            artist_musicbrainz_id=review.artist_musicbrainz_id,
+            existing_album_id=album.id if album else None,
+            is_owned=album.is_owned if album else False,
+            is_wishlisted=album.is_wishlisted if album else False,
+        ))
     return result
 
 

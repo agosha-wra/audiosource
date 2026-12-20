@@ -191,6 +191,15 @@ class ReleaseCheckReportResponse(BaseModel):
 
 
 # New Releases (AOTY) schemas
+class ReleaseReviewBadge(BaseModel):
+    source: str  # pitchfork, northern_transmissions
+    source_label: str
+    url: str
+    summary: Optional[str] = None
+    author: Optional[str] = None
+    published_at: Optional[datetime] = None
+
+
 class NewReleaseResponse(BaseModel):
     id: int
     artist_name: str
@@ -212,15 +221,31 @@ class NewReleaseResponse(BaseModel):
     is_owned: bool = False
     is_wishlisted: bool = False
     is_hidden: bool = False
-    in_top: bool = True  # False: outside the top list, shown because Pitchfork reviewed it
-    # Pitchfork review, matched when the list is read (so it appears retroactively)
-    pitchfork_url: Optional[str] = None
-    pitchfork_summary: Optional[str] = None
-    pitchfork_author: Optional[str] = None
-    pitchfork_published_at: Optional[datetime] = None
+    in_top: bool = True  # False: outside the top list, shown because a critic reviewed it
+    # Critic reviews, matched when the list is read (so they appear retroactively)
+    reviews: List[ReleaseReviewBadge] = []
 
     class Config:
         from_attributes = True
+
+
+class PitchforkReviewResponse(BaseModel):
+    id: int
+    source: str
+    source_label: str
+    url: str
+    title: str
+    artist_name: str
+    author: Optional[str] = None
+    summary: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    published_at: Optional[datetime] = None
+    release_date: Optional[str] = None  # from MusicBrainz; None if not found there
+    musicbrainz_id: Optional[str] = None
+    artist_musicbrainz_id: Optional[str] = None
+    existing_album_id: Optional[int] = None
+    is_owned: bool = False
+    is_wishlisted: bool = False
 
 
 class NewReleasesScrapeStatusResponse(BaseModel):
