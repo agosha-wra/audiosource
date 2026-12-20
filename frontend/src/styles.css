@@ -2894,6 +2894,19 @@ body::before {
   cursor: default;
 }
 
+.release-type-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: 2px;
+}
+
 .review-badge {
   padding: 3px 9px;
   border-radius: var(--radius-sm);

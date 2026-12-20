@@ -31,6 +31,7 @@ EXTRAS_KEEP_WEEKS = 12  # how long non-top albums wait for a Pitchfork review
 VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
 
 # Reissues and variants of an old album would otherwise rank on the artist's fame.
+RELEASE_TYPES = ("Album", "EP")  # ranked together; the card tags EPs
 VARIANT_TITLE = re.compile(
     r"\b(anniversary|instrumentals?|remaster(ed)?|deluxe|expanded|edition|reissue|"
     r"demos?|karaoke|a\s?cappella|acapella|live at|live in|greatest hits|best of)\b",
@@ -60,7 +61,7 @@ def _session() -> requests.Session:
 
 
 def fetch_week_albums(http: requests.Session, year: int, week: int) -> List[Dict[str, Any]]:
-    """Every album released in the ISO week. "candidate" marks the ones eligible for
+    """Every album and EP released in the ISO week. "candidate" marks the ones eligible for
     the top list: no compilations/live/soundtracks, no anniversary editions etc.
     The rest are still kept so a later Pitchfork review can surface them."""
     monday, sunday = week_bounds(year, week)
@@ -71,11 +72,14 @@ def fetch_week_albums(http: requests.Session, year: int, week: int) -> List[Dict
     )
     if response.status_code != 200:
         raise RuntimeError(f"ListenBrainz fresh-releases returned HTTP {response.status_code}")
+    if "json" not in response.headers.get("content-type", ""):
+        # Seen Dec 2026: a "Verifying your browser" bot-check page served with HTTP 200.
+        raise RuntimeError("ListenBrainz returned a browser-check page instead of data (bot protection); try again later")
     releases = response.json().get("payload", {}).get("releases", [])
 
     albums, seen_groups = [], set()
     for r in releases:
-        if r.get("release_group_primary_type") != "Album":
+        if r.get("release_group_primary_type") not in RELEASE_TYPES:
             continue
         if not (monday.isoformat() <= (r.get("release_date") or "") <= sunday.isoformat()):
             continue
@@ -174,7 +178,7 @@ class ListenBrainzReleasesService:
                 artist_name=album.get("artist_credit_name") or "Unknown Artist",
                 album_title=album.get("release_name") or "Unknown Album",
                 release_date=f"{released:%b} {released.day}",
-                release_type="Album",
+                release_type=album.get("release_group_primary_type") or "Album",
                 aoty_url=url,  # column predates ListenBrainz; holds the source page URL
                 cover_art_url=_cover_url(album),
                 critic_score=None,

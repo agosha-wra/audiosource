@@ -491,7 +491,10 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                     )}
                   </div>
                   <div className="new-release-info">
-                    <div className="new-release-title">{release.album_title}</div>
+                    <div className="new-release-title">
+                      {release.release_type === 'EP' && <span className="release-type-tag">EP</span>}
+                      {release.album_title}
+                    </div>
                     <div className="new-release-artist">{release.artist_name}</div>
                     <div className="new-release-meta">
                       {release.reviews.map(review => (
