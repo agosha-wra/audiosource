@@ -111,6 +111,7 @@ export interface NewRelease {
   genre: string | null; // ListenBrainz tags, comma-separated
   musicbrainz_id: string | null; // release group
   artist_musicbrainz_id: string | null;
+  is_hidden: boolean; // hidden by the user for this week (survives refetches)
   week_year: number;
   week_number: number;
   scraped_at: string;

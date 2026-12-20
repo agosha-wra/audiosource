@@ -9,7 +9,7 @@ import threading
 import asyncio
 
 from app.database import get_db, engine, Base, SessionLocal
-from app.models import Album, Artist, ScanStatus, ScanSchedule, UpcomingReleasesStatus, Download, NewReleasesScrapeStatus, ReleaseCheckReport
+from app.models import Album, Artist, ScanStatus, ScanSchedule, UpcomingReleasesStatus, Download, NewReleasesScrapeStatus, ReleaseCheckReport, NewRelease, HiddenNewRelease
 from app.schemas import (
     AlbumResponse,
     AlbumDetailResponse,
@@ -123,7 +123,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.20",
+    version="2.0.21",
 )
 
 # CORS middleware for frontend
@@ -442,6 +442,18 @@ async def startup_event():
     
     recover_interrupted_release_checks()
 
+    # 2.0.20 linked new releases to listenbrainz.org/album/, which 404s for albums
+    # ListenBrainz hasn't synced yet; point them at MusicBrainz instead.
+    try:
+        with engine.connect() as conn:
+            conn.execute(text(
+                "UPDATE new_releases SET aoty_url = 'https://musicbrainz.org/release-group/' || musicbrainz_id "
+                "WHERE aoty_url LIKE 'https://listenbrainz.org/album/%' AND musicbrainz_id IS NOT NULL"
+            ))
+            conn.commit()
+    except Exception as e:
+        print(f"Migration note (new release links): {e}")
+
     # Create default schedule if it doesn't exist
     db = SessionLocal()
     try:
@@ -483,7 +495,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.20"}
+    return {"message": "AudioSource API", "version": "2.0.21"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
@@ -1556,6 +1568,16 @@ def get_new_releases(
         releases = service.get_releases(year, week, limit)
     else:
         releases = service.get_latest_releases(limit)
+
+    # Hidden albums are returned too (flagged), so the page can offer "Show hidden".
+    hidden_urls = set()
+    if releases:
+        hidden_urls = {
+            h.source_url for h in db.query(HiddenNewRelease).filter(
+                HiddenNewRelease.week_year == releases[0].week_year,
+                HiddenNewRelease.week_number == releases[0].week_number,
+            )
+        }
     
     # Enrich with database status (owned/wishlisted)
     result = []
@@ -1590,9 +1612,42 @@ def get_new_releases(
             existing_album_id=matching_album.id if matching_album else None,
             is_owned=matching_album.is_owned if matching_album else False,
             is_wishlisted=matching_album.is_wishlisted if matching_album else False,
+            is_hidden=release.aoty_url in hidden_urls,
         ))
     
     return result
+
+
+@app.post("/api/new-releases/{release_id}/hide")
+def hide_new_release(release_id: int, db: Session = Depends(get_db)):
+    """Hide an album from its week's new releases. Survives refetches."""
+    release = db.query(NewRelease).filter(NewRelease.id == release_id).first()
+    if not release:
+        raise HTTPException(status_code=404, detail="Release not found")
+    exists = db.query(HiddenNewRelease).filter(
+        HiddenNewRelease.week_year == release.week_year,
+        HiddenNewRelease.week_number == release.week_number,
+        HiddenNewRelease.source_url == release.aoty_url,
+    ).first()
+    if not exists:
+        db.add(HiddenNewRelease(week_year=release.week_year, week_number=release.week_number, source_url=release.aoty_url))
+        db.commit()
+    return {"hidden": True}
+
+
+@app.delete("/api/new-releases/{release_id}/hide")
+def unhide_new_release(release_id: int, db: Session = Depends(get_db)):
+    """Show a hidden album again."""
+    release = db.query(NewRelease).filter(NewRelease.id == release_id).first()
+    if not release:
+        raise HTTPException(status_code=404, detail="Release not found")
+    db.query(HiddenNewRelease).filter(
+        HiddenNewRelease.week_year == release.week_year,
+        HiddenNewRelease.week_number == release.week_number,
+        HiddenNewRelease.source_url == release.aoty_url,
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"hidden": False}
 
 
 # ============ Downloads (slskd Integration) ============

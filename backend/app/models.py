@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, ForeignKey, Boolean, UniqueConstraint
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from app.database import Base
@@ -147,6 +147,23 @@ class NewRelease(Base):
     week_number = Column(Integer, nullable=False)  # e.g., 44
     scraped_at = Column(DateTime, default=datetime.utcnow)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class HiddenNewRelease(Base):
+    """An album the user hid from one week's new releases.
+
+    Kept apart from new_releases on purpose: a refetch (manual or the nightly
+    refresh) deletes and recreates that week's rows, which would drop a flag.
+    Keyed by week + the release's source URL, which is stable across refetches.
+    """
+    __tablename__ = "hidden_new_releases"
+    __table_args__ = (UniqueConstraint("week_year", "week_number", "source_url", name="uq_hidden_new_release"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    week_year = Column(Integer, nullable=False)
+    week_number = Column(Integer, nullable=False)
+    source_url = Column(Text, nullable=False)
+    hidden_at = Column(DateTime, default=datetime.utcnow)
 
 
 class NewReleasesScrapeStatus(Base):

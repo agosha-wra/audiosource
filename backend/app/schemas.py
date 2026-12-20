@@ -211,6 +211,7 @@ class NewReleaseResponse(BaseModel):
     existing_album_id: Optional[int] = None
     is_owned: bool = False
     is_wishlisted: bool = False
+    is_hidden: bool = False
 
     class Config:
         from_attributes = True

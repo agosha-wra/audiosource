@@ -147,9 +147,19 @@ class ListenBrainzReleasesService:
             NewRelease.week_year == year, NewRelease.week_number == week
         ).delete(synchronize_session=False)
         for album in albums:
-            url = f"https://listenbrainz.org/album/{album['release_group_mbid']}/"
-            # The URL column is unique; an album can show up again in a later week.
-            self.db.query(NewRelease).filter(NewRelease.aoty_url == url).delete(synchronize_session=False)
+            # MusicBrainz, not listenbrainz.org/album/: ListenBrainz album pages
+            # only exist once its metadata cache has synced the album, which takes
+            # a while for brand-new releases ("page not found" until then).
+            url = f"https://musicbrainz.org/release-group/{album['release_group_mbid']}"
+            # The URL column is unique, but an album can come out in two weeks (e.g.
+            # digital, then CD/vinyl). It belongs to the earliest one: skip it here if
+            # an earlier week has it, move it here if a later week has it.
+            other = self.db.query(NewRelease).filter(NewRelease.aoty_url == url).first()
+            if other is not None:
+                if (other.week_year, other.week_number) < (year, week):
+                    continue
+                self.db.delete(other)
+                self.db.flush()
             released = date.fromisoformat(album["release_date"])
             tags = [t for t in (album.get("release_tags") or []) if t][:3]
             self.db.add(NewRelease(
@@ -169,7 +179,9 @@ class ListenBrainzReleasesService:
                 scraped_at=datetime.utcnow(),
             ))
         self.db.commit()
-        return len(albums)
+        return self.db.query(NewRelease).filter(
+            NewRelease.week_year == year, NewRelease.week_number == week
+        ).count()
 
     def scrape_weeks(self, weeks: List[Tuple[int, int]]) -> Dict[str, Any]:
         """Fetch and store the given (year, week) pairs; status counts the first."""

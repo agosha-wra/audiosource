@@ -2770,6 +2770,56 @@ body::before {
   flex: 1;
 }
 
+.new-release-hide-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all var(--transition);
+  flex-shrink: 0;
+}
+
+.new-release-hide-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.new-release-hide-btn:hover,
+.new-release-hide-btn.active {
+  color: var(--text-primary);
+  border-color: var(--text-muted);
+  background: var(--bg-hover);
+}
+
+.new-release-row.is-hidden .new-release-card {
+  opacity: 0.45;
+}
+
+.week-hidden-toggle {
+  margin-left: auto;
+  padding: 8px 14px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.week-hidden-toggle:hover,
+.week-hidden-toggle.active {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
 .new-release-wishlist-btn {
   display: flex;
   align-items: center;
@@ -2826,7 +2876,8 @@ body::before {
     gap: 6px;
   }
   
-  .new-release-wishlist-btn {
+  .new-release-wishlist-btn,
+  .new-release-hide-btn {
     width: 36px;
     height: 36px;
   }
@@ -2899,7 +2950,8 @@ body::before {
     display: none;
   }
   
-  .new-release-wishlist-btn {
+  .new-release-wishlist-btn,
+  .new-release-hide-btn {
     width: 32px;
     height: 32px;
   }

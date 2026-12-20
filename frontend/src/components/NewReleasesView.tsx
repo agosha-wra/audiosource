@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { NewRelease, NewReleasesScrapeStatus } from '../types';
-import { getNewReleases, scrapeNewReleases, getNewReleasesScrapeStatus, addToWishlist } from '../api';
+import { getNewReleases, scrapeNewReleases, getNewReleasesScrapeStatus, addToWishlist, setNewReleaseHidden } from '../api';
 
 interface NewReleasesViewProps {
   onWishlistChange?: () => void;
@@ -70,6 +70,7 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
   const [failedImages, setFailedImages] = useState<Set<number>>(new Set());
   const [wishlisted, setWishlisted] = useState<Set<number>>(new Set());
   const [addingToWishlist, setAddingToWishlist] = useState<Set<number>>(new Set());
+  const [showHidden, setShowHidden] = useState(false);
 
   const fetchReleases = useCallback(async (year: number, week: number) => {
     setLoading(true);
@@ -168,6 +169,21 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
   };
 
   const isCurrentWeek = selectedYear === currentWeek.year && selectedWeek === currentWeek.week;
+
+  const hiddenCount = releases.filter(r => r.is_hidden).length;
+  const visibleReleases = showHidden ? releases : releases.filter(r => !r.is_hidden);
+
+  const handleToggleHidden = async (release: NewRelease) => {
+    const hidden = !release.is_hidden;
+    // Optimistic: flip it now, put it back if the server refuses.
+    setReleases(prev => prev.map(r => r.id === release.id ? { ...r, is_hidden: hidden } : r));
+    try {
+      await setNewReleaseHidden(release.id, hidden);
+    } catch (error) {
+      console.error('Error hiding release:', error);
+      setReleases(prev => prev.map(r => r.id === release.id ? { ...r, is_hidden: !hidden } : r));
+    }
+  };
 
   const handleImageError = (id: number) => {
     setFailedImages(prev => new Set(prev).add(id));
@@ -310,7 +326,16 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
             Today
           </button>
         )}
-        
+
+        {hiddenCount > 0 && (
+          <button
+            className={`week-hidden-toggle ${showHidden ? 'active' : ''}`}
+            onClick={() => setShowHidden(v => !v)}
+            title={showHidden ? 'Hide the albums you hid again' : 'Show the albums you hid this week'}
+          >
+            {showHidden ? 'Hide hidden' : `Show hidden (${hiddenCount})`}
+          </button>
+        )}
       </div>
       
       <div className="content">
@@ -318,30 +343,39 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
           <div className="loading">
             <div className="loading-spinner" />
           </div>
-        ) : releases.length === 0 ? (
-            <div className="empty-state">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="M9 19V6l12-3v13"/>
-                <circle cx="6" cy="18" r="3"/>
-                <circle cx="18" cy="16" r="3"/>
-              </svg>
-              <h2>No releases for this week</h2>
-                  <p>
-                    New albums appear as MusicBrainz editors add them, often a few days late.
-                    This page refreshes the current and previous week every night.
-                  </p>
-                  <button className="primary-btn" onClick={handleScrape} disabled={isScraping}>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                      <path d="M12 8v4l2 2"/>
-                    </svg>
-                    <span>{isScraping ? 'Fetching...' : 'Fetch Releases'}</span>
-                  </button>
-            </div>
+        ) : visibleReleases.length === 0 ? (
+          <div className="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M9 19V6l12-3v13"/>
+              <circle cx="6" cy="18" r="3"/>
+              <circle cx="18" cy="16" r="3"/>
+            </svg>
+            {releases.length > 0 ? (
+              <>
+                <h2>All albums this week are hidden</h2>
+                <p>Use "Show hidden" above to bring them back.</p>
+              </>
+            ) : (
+              <>
+                <h2>No releases for this week</h2>
+                <p>
+                  New albums appear as MusicBrainz editors add them, often a few days late.
+                  This page refreshes the current and previous week every night.
+                </p>
+                <button className="primary-btn" onClick={handleScrape} disabled={isScraping}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                    <path d="M12 8v4l2 2"/>
+                  </svg>
+                  <span>{isScraping ? 'Fetching...' : 'Fetch Releases'}</span>
+                </button>
+              </>
+            )}
+          </div>
           ) : (
             <div className="new-releases-grid">
-              {releases.map((release, index) => (
-              <div key={release.id} className="new-release-row">
+              {visibleReleases.map((release, index) => (
+              <div key={release.id} className={`new-release-row ${release.is_hidden ? 'is-hidden' : ''}`}>
                 <a
                   href={release.url}
                   target="_blank"
@@ -403,6 +437,26 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                     </svg>
                   </div>
                 </a>
+                <button
+                  className={`new-release-hide-btn ${release.is_hidden ? 'active' : ''}`}
+                  onClick={() => handleToggleHidden(release)}
+                  title={release.is_hidden ? 'Show this album again' : 'Hide this album for this week'}
+                  aria-label={release.is_hidden ? 'Unhide album' : 'Hide album'}
+                >
+                  {release.is_hidden ? (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                      <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+                      <line x1="1" y1="1" x2="23" y2="23"/>
+                    </svg>
+                  )}
+                </button>
                 <button
                   className={`new-release-wishlist-btn ${getButtonState(release)}`}
                   onClick={(e) => handleAddToWishlist(e, release)}

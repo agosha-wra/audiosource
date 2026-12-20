@@ -340,3 +340,7 @@ export async function getReleaseReports(limit = 14): Promise<ReleaseCheckReport[
 export async function markReleaseReportSeen(id: number): Promise<ReleaseCheckReport> {
   return fetchApi<ReleaseCheckReport>(`/release-reports/${id}/seen`, { method: 'POST' });
 }
+
+export async function setNewReleaseHidden(releaseId: number, hidden: boolean): Promise<{ hidden: boolean }> {
+  return fetchApi(`/new-releases/${releaseId}/hide`, { method: hidden ? 'POST' : 'DELETE' });
+}
