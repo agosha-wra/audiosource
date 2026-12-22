@@ -38,6 +38,9 @@ class Album(Base):
     is_scanned = Column(Boolean, default=False)
     # True if this album is in the user's Discogs collection (set by the Discogs import)
     from_discogs = Column(Boolean, default=False)
+    # Discogs master/release page, from the MusicBrainz release group's URL links
+    # (filled by the missing-albums check)
+    discogs_url = Column(Text, nullable=True)
     # AOTY (Album of the Year) data
     critic_score = Column(Integer, nullable=True)  # 0-100 critic score from AOTY
     aoty_url = Column(Text, nullable=True)  # Link to album page on AOTY

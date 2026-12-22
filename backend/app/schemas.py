@@ -62,6 +62,7 @@ class AlbumResponse(AlbumBase):
     is_wishlisted: bool = False
     is_scanned: bool
     from_discogs: bool = False
+    discogs_url: Optional[str] = None
     # AOTY data
     critic_score: Optional[int] = None
     aoty_url: Optional[str] = None

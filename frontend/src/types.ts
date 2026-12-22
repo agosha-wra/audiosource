@@ -25,6 +25,8 @@ export interface Album {
   is_scanned: boolean;
   // In the user's Discogs collection (set by the Discogs import)
   from_discogs?: boolean;
+  // Discogs page linked from MusicBrainz (filled by the nightly missing-albums check)
+  discogs_url?: string | null;
   // AOTY data
   critic_score: number | null;
   aoty_url: string | null;

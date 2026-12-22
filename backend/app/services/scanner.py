@@ -14,7 +14,8 @@ from app.config import get_settings
 
 settings = get_settings()
 
-_discography_lock = threading.Lock()
+# Held by the post-scan discography fetch; the artist cleanup waits on it.
+discography_lock = threading.Lock()
 
 # Supported audio file extensions
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav", ".wma", ".aiff"}
@@ -592,16 +593,23 @@ class ScannerService:
             ).update({Artist.discography_fetched: False}, synchronize_session=False)
             self.db.commit()
 
-        artists = self.db.query(Artist).filter(
+        # IDs, not objects: an artist deleted meanwhile (e.g. by the cleanup) is
+        # skipped instead of breaking the whole run.
+        artist_ids = [aid for (aid,) in self.db.query(Artist.id).filter(
             Artist.musicbrainz_id.isnot(None)
-        ).all()
+        ).all()]
 
-        print(f"[SCAN] Background discography fetch for {len(artists)} artists...")
-        for artist in artists:
+        print(f"[SCAN] Background discography fetch for {len(artist_ids)} artists...")
+        for artist_id in artist_ids:
+            artist = self.db.get(Artist, artist_id)
+            if artist is None:
+                continue
+            artist_name = artist.name
             try:
                 self.fetch_artist_discography(artist)
             except Exception as e:
-                print(f"Error fetching discography for {artist.name}: {e}")
+                self.db.rollback()
+                print(f"Error fetching discography for {artist_name}: {e}")
                 continue
         print("[SCAN] Background discography fetch finished")
 
@@ -612,7 +620,7 @@ class ScannerService:
         def _run():
             db = SessionLocal()
             try:
-                with _discography_lock:
+                with discography_lock:
                     ScannerService(db).fetch_all_discographies(force_rescan)
             except Exception as e:
                 print(f"[SCAN] Background discography fetch failed: {e}")

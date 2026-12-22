@@ -3,7 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from typing import List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import os
 import threading
 import asyncio
@@ -46,7 +47,7 @@ from app.schemas import (
 )
 from app.config import get_settings
 from difflib import SequenceMatcher
-from app.services.scanner import ScannerService
+from app.services.scanner import ScannerService, discography_lock
 from app.services.musicbrainz import MusicBrainzService
 from app.services import discogs_import
 from app.services.upcoming import UpcomingReleasesService
@@ -202,12 +203,15 @@ def find_orphan_artists(db: Session) -> List[Artist]:
 
 
 def cleanup_orphan_artists(db: Session) -> List[str]:
-    """Delete every orphan artist (see find_orphan_artists). Returns their names."""
-    artists = find_orphan_artists(db)
-    names = [a.name for a in artists]
-    for artist in artists:
-        _delete_artist_records(db, artist)
-    db.commit()
+    """Delete every orphan artist (see find_orphan_artists). Returns their names.
+    Waits for a running discography fetch (started at the end of each scan), which
+    otherwise crashes when an artist it's working on disappears."""
+    with discography_lock:
+        artists = find_orphan_artists(db)
+        names = [a.name for a in artists]
+        for artist in artists:
+            _delete_artist_records(db, artist)
+        db.commit()
     return names
 
 
@@ -286,8 +290,22 @@ def run_pitchfork_poll():
 
 
 # Nightly release checks may only start within this many hours after the
-# nightly hour (nightly_scan_hour_utc).
+# nightly hour (nightly_scan_hour, local time).
 NIGHTLY_RELEASE_WINDOW_HOURS = 4
+
+
+def nightly_trigger_utc(now_utc: datetime) -> datetime:
+    """Today's nightly trigger (nightly_scan_hour in nightly_timezone, so it stays
+    at the same local hour across daylight saving changes), as naive UTC."""
+    settings = get_settings()
+    try:
+        tz = ZoneInfo(settings.nightly_timezone)
+    except Exception:
+        print(f"Unknown NIGHTLY_TIMEZONE {settings.nightly_timezone!r}; using UTC")
+        tz = timezone.utc
+    local_now = now_utc.replace(tzinfo=timezone.utc).astimezone(tz)
+    local_trigger = local_now.replace(hour=settings.nightly_scan_hour, minute=0, second=0, microsecond=0)
+    return local_trigger.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 async def scheduled_scan_loop():
@@ -301,13 +319,10 @@ async def scheduled_scan_loop():
             try:
                 now = datetime.utcnow()
 
-                # Compute today's nightly trigger time (UTC). Jobs are eligible
-                # any time after this point in the day, and will run at most
-                # once per calendar day by comparing against last-run timestamps.
-                nightly_hour = get_settings().nightly_scan_hour_utc
-                today_trigger = now.replace(
-                    hour=nightly_hour, minute=0, second=0, microsecond=0
-                )
+                # Today's nightly trigger time (as UTC). Jobs are eligible any
+                # time after this point in the (local) day, and run at most once
+                # per day by comparing against last-run timestamps.
+                today_trigger = nightly_trigger_utc(now)
                 nightly_window_open = now >= today_trigger
 
                 schedule = db.query(ScanSchedule).first()
@@ -470,6 +485,7 @@ async def startup_event():
             conn.execute(text("ALTER TABLE new_releases ADD COLUMN IF NOT EXISTS review_author VARCHAR(200)"))
             # Discogs tag (set by the Discogs collection import)
             conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS from_discogs BOOLEAN DEFAULT FALSE"))
+            conn.execute(text("ALTER TABLE albums ADD COLUMN IF NOT EXISTS discogs_url TEXT"))
             # Create AOTY enrichment status table if needed
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS aoty_enrichment_status (
@@ -508,9 +524,8 @@ async def startup_event():
     try:
         schedule = db.query(ScanSchedule).first()
         if not schedule:
-            nightly_hour = get_settings().nightly_scan_hour_utc
             now = datetime.utcnow()
-            next_trigger = now.replace(hour=nightly_hour, minute=0, second=0, microsecond=0)
+            next_trigger = nightly_trigger_utc(now)
             if next_trigger <= now:
                 next_trigger += timedelta(days=1)
             schedule = ScanSchedule(

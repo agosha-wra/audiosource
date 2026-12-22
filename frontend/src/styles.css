@@ -56,7 +56,8 @@ body::before {
 
 .app {
   display: grid;
-  grid-template-columns: 280px 1fr;
+  /* minmax(0, ...): a wide child (long title, toolbar) mustn't widen the page */
+  grid-template-columns: 280px minmax(0, 1fr);
   min-height: 100vh;
   position: relative;
   z-index: 1;
@@ -303,6 +304,7 @@ body::before {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  min-width: 0;
 }
 
 .header {
@@ -1408,7 +1410,7 @@ body::before {
   }
   
   .app {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   
   .sidebar {
@@ -2907,6 +2909,23 @@ body::before {
   vertical-align: 2px;
 }
 
+.pitchfork-week-more {
+  margin-top: 10px;
+  padding: 6px 12px;
+  background: none;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pitchfork-week-more:hover {
+  color: var(--text-primary);
+  border-color: var(--text-muted);
+}
+
 .review-badge {
   padding: 3px 9px;
   border-radius: var(--radius-sm);
@@ -3099,16 +3118,146 @@ body::before {
   }
 }
 
+/* New releases on phones: stack the hide/wishlist buttons beside the card,
+   drop the redundant link arrow, and let titles wrap instead of truncating. */
+@media (max-width: 768px) {
+  .week-selector {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  /* prev / week / next fill the first row; Today and Show hidden wrap below */
+  .week-info {
+    flex: 1 1 calc(100% - 96px);
+    min-width: 0;
+  }
+
+  .week-label {
+    font-size: 15px;
+  }
+
+  .week-dates {
+    font-size: 12px;
+  }
+
+  .week-today-btn {
+    margin-left: 0;
+  }
+
+  .week-hidden-toggle {
+    margin-left: 0;
+  }
+
+  .new-release-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 36px;
+    grid-template-rows: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .new-release-row .new-release-card {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+
+  .new-release-row .new-release-hide-btn {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .new-release-row .new-release-wishlist-btn {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .new-release-row .new-release-hide-btn,
+  .new-release-row .new-release-wishlist-btn {
+    width: 36px;
+    height: auto;
+    min-height: 36px;
+  }
+
+  .new-release-card {
+    grid-template-columns: 22px 56px minmax(0, 1fr);
+    gap: 10px;
+    padding: 8px 10px;
+  }
+
+  .new-release-card:hover {
+    transform: none;
+  }
+
+  .new-release-card .aoty-link {
+    display: none;
+  }
+
+  .new-release-cover {
+    width: 56px;
+    height: 56px;
+  }
+
+  .new-release-cover .critic-score {
+    bottom: 2px;
+    right: 2px;
+    padding: 2px 4px;
+    font-size: 10px;
+  }
+
+  .new-release-title,
+  .new-release-artist {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+  }
+
+  .new-release-meta {
+    margin-top: 2px;
+    row-gap: 4px;
+  }
+
+  .new-release-meta .release-label {
+    max-width: 100%;
+  }
+
+  .new-release-meta .review-badge {
+    padding: 2px 6px;
+  }
+
+  .new-release-meta .release-date,
+  .new-release-meta .meta-separator,
+  .new-release-meta .release-label {
+    padding: 0;
+  }
+
+  .pitchfork-week-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pitchfork-week-album {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .pitchfork-week-meta {
+    white-space: normal;
+  }
+}
+
 @media (max-width: 400px) {
   .new-release-card {
-    grid-template-columns: 20px 45px 1fr auto;
-    gap: 6px;
+    grid-template-columns: 18px 48px minmax(0, 1fr);
+    gap: 8px;
     padding: 6px 8px;
   }
   
   .new-release-cover {
-    width: 45px;
-    height: 45px;
+    width: 48px;
+    height: 48px;
   }
   
   .new-release-info {
@@ -3124,13 +3273,7 @@ body::before {
   }
   
   .new-release-meta {
-    display: none;
-  }
-  
-  .new-release-wishlist-btn,
-  .new-release-hide-btn {
-    width: 32px;
-    height: 32px;
+    font-size: 10px;
   }
 }
 
@@ -3341,6 +3484,32 @@ body::before {
   color: var(--text-primary);
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color, rgba(255, 255, 255, 0.15));
+}
+
+.album-meta .discogs-link {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.album-meta .discogs-link:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.album-detail-meta .album-detail-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.album-detail-meta .album-detail-link:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
 }
 
 /* ---- Manual download (pick a folder from the downloads dir) ---- */

@@ -86,6 +86,18 @@ export default function AlbumCard({
         <div className="album-meta">
           {album.release_date && <span>{album.release_date.substring(0, 4)}</span>}
           {album.release_type && <span>{album.release_type}</span>}
+          {album.discogs_url && !album.is_owned && (
+            <a
+              className="discogs-link"
+              href={album.discogs_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="View on Discogs"
+              onClick={(e) => e.stopPropagation()}
+            >
+              Discogs ↗
+            </a>
+          )}
           {album.from_discogs && isWishlisted && (
             <span className="discogs-tag" title="In your Discogs collection">Discogs</span>
           )}

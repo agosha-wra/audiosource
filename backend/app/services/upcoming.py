@@ -151,6 +151,7 @@ class UpcomingReleasesService:
                                 release_date=release.get("release_date"),
                                 release_type=release.get("release_type"),
                                 cover_art_url=release.get("cover_art_url"),
+                                discogs_url=release.get("discogs_url"),
                                 is_owned=False,
                                 is_wishlisted=True,
                                 is_scanned=True
@@ -322,8 +323,12 @@ class UpcomingReleasesService:
                         existing = self.db.query(Album).filter(
                             Album.musicbrainz_id == mbid
                         ).first()
-                        
+                        discogs_url = release.get("discogs_url")
+
                         if existing:
+                            if discogs_url and existing.discogs_url != discogs_url:
+                                existing.discogs_url = discogs_url
+                                self.db.commit()
                             continue
                         
                         # Also check by title similarity for this artist
@@ -339,6 +344,10 @@ class UpcomingReleasesService:
                             # Check for exact match or very close match
                             if existing_title_lower == release_title_lower:
                                 title_match = True
+                                # Same album (no/other MusicBrainz id locally): link it too.
+                                if discogs_url and not existing_album.discogs_url:
+                                    existing_album.discogs_url = discogs_url
+                                    self.db.commit()
                                 break
                             # Also check without common suffixes like "(Deluxe)", "(Remaster)", etc.
                             clean_existing = existing_title_lower.split('(')[0].strip()
@@ -359,6 +368,7 @@ class UpcomingReleasesService:
                             release_date=release.get("release_date"),
                             release_type=release.get("release_type"),
                             cover_art_url=release.get("cover_art_url"),
+                            discogs_url=discogs_url,
                             is_owned=False,
                             is_wishlisted=False,
                             is_scanned=True

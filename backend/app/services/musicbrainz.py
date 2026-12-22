@@ -305,6 +305,7 @@ class MusicBrainzService:
                 result = musicbrainzngs.browse_release_groups(
                     artist=artist_musicbrainz_id,
                     release_type=release_types,
+                    includes=["url-rels"],  # Discogs links, same request
                     limit=limit,
                     offset=offset
                 )
@@ -334,6 +335,18 @@ class MusicBrainzService:
         return all_releases
 
     @classmethod
+    def _discogs_url(cls, release_group: Dict[str, Any]) -> Optional[str]:
+        """The release group's Discogs page (a master, preferably), if MusicBrainz links one."""
+        links = [
+            (rel.get("target") or (rel.get("url") or {}).get("resource") or "")
+            for rel in release_group.get("url-relation-list", []) or []
+            if rel.get("type") == "discogs"
+        ]
+        links = [link for link in links if "discogs.com/" in link]
+        masters = [link for link in links if "/master/" in link]
+        return (masters or links or [None])[0]
+
+    @classmethod
     def _extract_release_group_info(cls, release_group: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Extract information from a release group."""
         try:
@@ -355,6 +368,7 @@ class MusicBrainzService:
                 "release_type": primary_type,
                 "release_date": first_release_date,
                 "cover_art_url": cls.get_release_group_cover_art_url(rg_id),
+                "discogs_url": cls._discogs_url(release_group),
             }
         except Exception as e:
             print(f"Error extracting release group info: {e}")

@@ -2,6 +2,9 @@ import { useState, useEffect, useCallback } from 'react';
 import type { NewRelease, NewReleasesScrapeStatus, PitchforkReview } from '../types';
 import { getNewReleases, scrapeNewReleases, getNewReleasesScrapeStatus, addToWishlist, setNewReleaseHidden, getPitchforkWeek } from '../api';
 
+// "Reviewed this week" shows this many cards until expanded.
+const REVIEWS_PREVIEW_COUNT = 6;
+
 interface NewReleasesViewProps {
   onWishlistChange?: () => void;
   initialYear?: number;
@@ -72,11 +75,13 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
   const [addingToWishlist, setAddingToWishlist] = useState<Set<number>>(new Set());
   const [showHidden, setShowHidden] = useState(false);
   const [weekReviews, setWeekReviews] = useState<PitchforkReview[]>([]);
+  const [showAllReviews, setShowAllReviews] = useState(false);
   const [reviewWishlisted, setReviewWishlisted] = useState<Set<number>>(new Set());
 
   const fetchReleases = useCallback(async (year: number, week: number) => {
     setLoading(true);
     // Reviews published this week load alongside; a failure just hides the section.
+    setShowAllReviews(false);
     getPitchforkWeek(year, week).then(setWeekReviews).catch(() => setWeekReviews([]));
     try {
       const data = await getNewReleases(year, week);
@@ -375,7 +380,7 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
               Reviewed this week <span>{weekReviews.length}</span>
             </h2>
             <div className="pitchfork-week-grid">
-              {weekReviews.map(review => {
+              {(showAllReviews ? weekReviews : weekReviews.slice(0, REVIEWS_PREVIEW_COUNT)).map(review => {
                 const inLibrary = review.is_owned || review.is_wishlisted || reviewWishlisted.has(review.id);
                 return (
                   <div key={review.id} className={`pitchfork-week-card review-source-${review.source}`}>
@@ -389,7 +394,7 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                         <div className="pitchfork-week-album">{review.title}</div>
                         <div className="pitchfork-week-artist">{review.artist_name}</div>
                         <div className="pitchfork-week-meta">
-                          <span className="pitchfork-week-source">{review.source_label}</span> · Released {formatMbDate(review.release_date)}{review.author ? ` · ${review.author}` : ''}
+                          <span className="pitchfork-week-source">{review.source_label}</span> · {review.release_date ? `Released ${formatMbDate(review.release_date)}` : 'Not on MusicBrainz yet'}{review.author ? ` · ${review.author}` : ''}
                         </div>
                       </div>
                     </a>
@@ -411,6 +416,11 @@ export default function NewReleasesView({ onWishlistChange, initialYear, initial
                 );
               })}
             </div>
+            {weekReviews.length > REVIEWS_PREVIEW_COUNT && (
+              <button className="pitchfork-week-more" onClick={() => setShowAllReviews(v => !v)}>
+                {showAllReviews ? 'Show fewer' : `Show all ${weekReviews.length}`}
+              </button>
+            )}
           </section>
         )}
         {loading ? (

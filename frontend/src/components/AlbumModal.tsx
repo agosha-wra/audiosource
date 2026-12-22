@@ -190,6 +190,22 @@ export default function AlbumModal({ albumId, onClose, onDeleted }: AlbumModalPr
                     {tracks.length} tracks
                   </span>
                 )}
+                <a
+                  className="album-detail-link"
+                  href={album.discogs_url || `https://www.discogs.com/search/?${new URLSearchParams({
+                    q: `${album.artist?.name || ''} ${album.title}`.trim(),
+                    type: 'master',
+                  })}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={album.discogs_url ? 'Discogs page (linked from MusicBrainz)' : 'No Discogs link on MusicBrainz yet: search Discogs'}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                  {album.discogs_url ? 'Discogs' : 'Search Discogs'} ↗
+                </a>
                 {totalDuration > 0 && (
                   <span>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
