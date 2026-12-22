@@ -127,7 +127,7 @@ run_migrations()
 app = FastAPI(
     title="AudioSource",
     description="A music library management application",
-    version="2.0.24",
+    version="2.0.25",
 )
 
 # CORS middleware for frontend
@@ -559,7 +559,7 @@ async def shutdown_event():
 @app.get("/")
 def root():
     """Root endpoint."""
-    return {"message": "AudioSource API", "version": "2.0.24"}
+    return {"message": "AudioSource API", "version": "2.0.25"}
 
 
 @app.get("/api/albums", response_model=List[AlbumResponse])
